@@ -1,0 +1,11 @@
+Standard chess piece images (pieces/cburnett/wK.svg … bP.svg)
+
+Source: The cburnett chess piece set, downloaded from the Lichess
+(lila) repository: https://github.com/lichess-org/lila/tree/master/public/piece/cburnett
+(originally from Wikimedia Commons, by Colin M. L. Burnett).
+
+License: GFDL / Creative Commons Attribution-ShareAlike (see the file
+pages on Wikimedia Commons for the exact license versions).
+
+The Jester, Cheese, Miner, Cat and Soldier pieces are original to this project and are
+drawn inline in app.js (jesterSVG / cheeseSVG / minerSVG / catSVG / soldierSVG).
