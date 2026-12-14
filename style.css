@@ -142,6 +142,10 @@ body {
   height: 100%;
   user-select: none;
   -webkit-user-select: none;
+  /* Piece dragging uses Pointer Events: taking over vertical touch moves
+     on the board keeps a drag from becoming a page scroll (clicks and
+     taps are unaffected). */
+  touch-action: none;
 }
 
 .square {
@@ -228,8 +232,9 @@ body {
   justify-content: center;
   z-index: 4;
 }
-.square.own { cursor: pointer; }
+.square.own { cursor: grab; }
 .square.own:hover { box-shadow: inset 0 0 0 3px rgba(255,255,255,.55); }
+.board-wrap.drag-active .square { cursor: grabbing; }
 
 /* Legal-move hints */
 .square .hint {
@@ -241,6 +246,23 @@ body {
   pointer-events: none;
 }
 .square.hint-capture { box-shadow: inset 0 0 0 5px var(--move-dot); }
+
+/* Drag & drop: ghost piece following the pointer, dimmed origin, and the
+   square currently under the pointer (green = legal drop, red = illegal) */
+.drag-ghost {
+  position: fixed;
+  left: 0; top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 80;
+  filter: drop-shadow(0 10px 14px rgba(0,0,0,.45));
+  will-change: transform;
+}
+.square.drag-source .piece { opacity: .35; }
+.square.drag-over { box-shadow: inset 0 0 0 4px rgba(46,160,67,.9), inset 0 0 0 100px rgba(46,160,67,.20); }
+.square.drag-invalid { box-shadow: inset 0 0 0 4px rgba(229,57,53,.55); }
 
 /* Coordinates */
 .coord {
@@ -437,7 +459,8 @@ body {
 .status.checkmate { animation: status-mate 0.55s ease-in-out infinite alternate; }
 .result.checkmate-result { animation: result-pop 0.5s cubic-bezier(.2, 1.6, .4, 1); }
 
-/* Cheese Guide arrow overlay (SVG coordinates map 1 square = 100 units) */
+/* Cheese Guide arrow overlay (SVG coordinates map 1 square = 100 units;
+   shaft/head geometry is computed by guideArrowGeometry in app.js) */
 .cheese-guide-arrow {
   position: absolute;
   inset: 0;
@@ -447,7 +470,7 @@ body {
   z-index: 10;
 }
 .cheese-guide-arrow[hidden], .cheese-guide-arrow.cheese-guide-hidden { display: none; }
-.cheese-guide-arrow path { animation: cheese-guide-pulse 0.9s ease-in-out infinite alternate; }
+.cheese-guide-arrow path, .cheese-guide-arrow circle { animation: cheese-guide-pulse 0.9s ease-in-out infinite alternate; }
 @keyframes cheese-guide-pulse {
   from { opacity: 0.72; }
   to { opacity: 1; }

@@ -33,14 +33,12 @@
       <div class="board-wrap">
         <div id="board" class="board" aria-label="Chess board"></div>
         <svg id="cheese-guide-arrow" class="cheese-guide-arrow cheese-guide-hidden" viewBox="0 0 800 800" preserveAspectRatio="none" aria-hidden="true">
-          <defs>
-            <marker id="cheese-guide-arrowhead" markerWidth="3" markerHeight="3" refX="2.3" refY="1.5" orient="auto" markerUnits="strokeWidth">
-              <path d="M0,0 L3,1.5 L0,3 Z" fill="rgba(46,160,67,0.92)"></path>
-            </marker>
-          </defs>
-          <path id="cheese-guide-path-under" d="" fill="none" stroke="rgba(255,255,255,0.55)" stroke-width="24" stroke-linecap="round"></path>
-          <path id="cheese-guide-path" d="" fill="none" stroke="rgba(46,160,67,0.9)" stroke-width="16" stroke-linecap="round" marker-end="url(#cheese-guide-arrowhead)"></path>
-          <circle id="cheese-guide-from" r="11" fill="rgba(46,160,67,0.78)"></circle>
+          <!-- Arrow model (geometry computed in guideArrowGeometry, app.js):
+               dark outline shaft, green shaft, computed arrowhead, origin dot. -->
+          <path id="cheese-guide-path-under" d="" fill="none" stroke="rgba(15,23,15,0.45)" stroke-width="22" stroke-linecap="round"></path>
+          <path id="cheese-guide-path" d="" fill="none" stroke="rgba(46,160,67,0.92)" stroke-width="15" stroke-linecap="round"></path>
+          <path id="cheese-guide-head" d="" fill="rgba(46,160,67,0.95)" stroke="rgba(15,23,15,0.5)" stroke-width="3" stroke-linejoin="round"></path>
+          <circle id="cheese-guide-from" r="12" fill="rgba(46,160,67,0.85)" stroke="rgba(15,23,15,0.35)" stroke-width="2"></circle>
         </svg>
         <div id="confetti-layer" class="confetti-layer" aria-hidden="true"></div>
         <div id="checkmate-overlay" class="checkmate-overlay" hidden>
@@ -180,7 +178,7 @@
         <button id="flip" class="btn" type="button">⇅ Flip Board</button>
         <button id="mod-toggle" class="btn" type="button">✎ Mod</button>
         <button id="board-theme" class="btn" type="button" title="Board colors — click to cycle: Normal, Black &amp; White, Yellow Light, Cyan / White / Blue">🎨 Board: Normal</button>
-        <button id="cheese-guide-toggle" class="btn" type="button" aria-pressed="false" title="Cheese Guide: Stockfish best move with an arrow (Lichess cloud analysis online, built-in engine offline)">💡 Cheese Guide: Off</button>
+        <button id="cheese-guide-toggle" class="btn" type="button" aria-pressed="false" title="Cheese Guide: best-move arrow with score and line (deep built-in search; Lichess cloud Stockfish upgrades it when the position is cached)">💡 Cheese Guide: Off</button>
       </div>
 
       <div id="online-panel" class="online-panel" hidden>
@@ -217,6 +215,7 @@
       <h2>How to play</h2>
       <ul class="help">
         <li>Click a piece to see its legal moves (dots), then click a highlighted square.</li>
+        <li>Or drag a piece onto its square — works with mouse, touch, and pen. Green means legal, red means it cannot go there.</li>
         <li>Click the piece again to deselect it.</li>
         <li>Castling, en passant, and pawn promotion are fully supported.</li>
         <li>The Jester (Mod mode only) traces your opponent's last move and moves like that piece.</li>

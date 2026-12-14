@@ -52,12 +52,31 @@ const PST = {
     [-20, -30, -30, -40, -40, -30, -30, -20], [-10, -20, -20, -20, -20, -20, -20, -10],
     [20, 20, 0, 0, 0, 0, 20, 20], [20, 30, 10, 0, 0, 10, 30, 20]
   ],
-  j: Array.from({ length: 8 }, () => Array(8).fill(0)), // jester has no home squares
-  c: Array.from({ length: 8 }, () => Array(8).fill(0)), // cheese likewise
-  m: Array.from({ length: 8 }, () => Array(8).fill(0)), // miner likewise
-  t: Array.from({ length: 8 }, () => Array(8).fill(0)), // cat likewise
-  s: Array.from({ length: 8 }, () => Array(8).fill(0))  // soldier likewise
+  j: Array.from({ length: 8 }, () => Array(8).fill(0)),
+  c: Array.from({ length: 8 }, () => Array(8).fill(0)),
+  m: Array.from({ length: 8 }, () => Array(8).fill(0)),
+  t: Array.from({ length: 8 }, () => Array(8).fill(0)),
+  s: Array.from({ length: 8 }, () => Array(8).fill(0))
 };
+// Fairy-piece tables: the engine used to score them at 0 everywhere beyond
+// material, so the Cheese Guide was blind to their placement. Seed each
+// table from its closest standard analogue (miner~rook, cat~bishop,
+// jester~knight as a generic agile piece) with small generated tables for
+// soldier (advance + centralise) and cheese (uncapturable, so the centre
+// is a fine place to sit — unlike a king).
+PST.j = PST.n.map(row => row.slice());
+PST.m = PST.r.map(row => row.slice());
+PST.t = PST.b.map(row => row.slice());
+{
+  const soldierCenter = [0, 4, 8, 12, 12, 8, 4, 0];
+  PST.s = Array.from({ length: 8 }, (_, mirror) =>
+    Array.from({ length: 8 }, (_, c) => (7 - mirror) * 4 + soldierCenter[c]));
+  PST.c = Array.from({ length: 8 }, (_, mirror) =>
+    Array.from({ length: 8 }, (_, c) => {
+      const d = Math.max(Math.abs(mirror - 3.5), Math.abs(c - 3.5));
+      return Math.round((3.5 - d) * 6);
+    }));
+}
 
 // King table for the endgame: come to the centre and approach the enemy king
 // (the middlegame table above prefers the corner, which is right early on
@@ -70,6 +89,12 @@ const KING_PST_ENDGAME = [
 ];
 // Bonus for a passed pawn by how far it has advanced (0 = on its home rank).
 const PASSED_PAWN_BONUS = [0, 10, 20, 35, 60, 100];
+// Centipawns per reachable square in evaluate()'s mobility term, and the
+// movement value a jester has while it is tracing a given pattern (its base
+// value in VALUES assumes an average pattern; a queen pattern is far more
+// dangerous than a pawn pattern for the one move the pattern lasts).
+const MOBILITY_WEIGHT = { p: 2, n: 5, b: 5, r: 3, q: 2, k: 2, j: 3, c: 3, m: 4, t: 4, s: 3 };
+const JESTER_PATTERN_VALUES = { p: 120, n: 320, b: 330, r: 500, q: 850, k: 320, c: 350, m: 450, t: 320, s: 200 };
 
 function createInitialState() {
   const back = ['r', 'n', 'b', 'q', 'k', 'b', 'n', 'r'];
@@ -93,13 +118,64 @@ function createInitialState() {
     // Most recent move by each color — the Jester traces the opponent's entry
     // and moves like that piece. effectiveType resolves jesters to the pattern
     // they mimicked, so tracing chains through jester moves to a real piece.
-    lastMoveByColor: { w: null, b: null }
+    lastMoveByColor: { w: null, b: null },
+    // Jesters on the board, by color, kept in sync by cloneState/applyMove
+    // (and refreshed after Mod edits) so isSquareAttacked does not rescan
+    // all 64 squares for every attack test. Absent on hand-built states,
+    // where the scan fallback is used instead.
+    _jesters: { w: [], b: [] },
+    // Same idea for kings: legality tests look the king up for every
+    // pseudo-legal move, so a maintained position beats a board scan.
+    _kings: computeKings(board)
   };
 }
 
+function computeKings(board) {
+  const kings = { w: null, b: null };
+  for (let r = 0; r < board.length; r++) for (let c = 0; c < board[r].length; c++) {
+    const p = board[r][c];
+    if (p && p.type === 'k') kings[p.color] = { r, c };
+  }
+  return kings;
+}
+function refreshKings(state) {
+  if (state && state._kings) state._kings = computeKings(state.board);
+}
+function refreshPieceTrackers(state) {
+  refreshJesters(state);
+  refreshKings(state);
+}
+// Maintained king position when the state carries one, else a board scan.
+function kingPosition(state, color) {
+  if (state && state._kings && state.board) return state._kings[color] || null;
+  return state && state.board ? findKing(state.board, color) : null;
+}
+
+function computeJesters(board) {
+  const jesters = { w: [], b: [] };
+  for (let r = 0; r < board.length; r++) for (let c = 0; c < board[r].length; c++) {
+    const p = board[r][c];
+    if (p && p.type === 'j') jesters[p.color].push({ r, c });
+  }
+  return jesters;
+}
+function refreshJesters(state) {
+  if (state && state._jesters) state._jesters = computeJesters(state.board);
+}
+
 function cloneState(state) {
+  const jesters = { w: [], b: [] };
+  const kings = { w: null, b: null };
+  const board = state.board.map((row, r) => row.map((p, c) => {
+    if (!p) return null;
+    if (p.type === 'j') jesters[p.color].push({ r, c });
+    if (p.type === 'k') kings[p.color] = { r, c };
+    return { type: p.type, color: p.color };
+  }));
   return {
-    board: state.board.map(row => row.map(p => (p ? { type: p.type, color: p.color } : null))),
+    board,
+    _jesters: jesters,
+    _kings: kings,
     blocked: state.blocked
       ? state.blocked.map(row => row.slice())
       : state.board.map(row => row.map(() => false)),
@@ -170,6 +246,7 @@ function expandBoardAt(state, r, c) {
   newBoard[nr][nc] = null;
   state.board = newBoard;
   state.blocked = newBlocked;
+  refreshPieceTrackers(state); // piece rows/cols may have shifted with the board
   // Keep stored coordinates pointing at the same squares after the shift.
   const shift = p => { if (p) { p.r += rowOff; p.c += colOff; } };
   if (state.enPassant) shift(state.enPassant);
@@ -189,7 +266,11 @@ function findKing(board, color) {
   return null;
 }
 
-function isSquareAttacked(board, r, c, byColor, state) {
+// positionsState (optional) supplies the jester positions for `board` when
+// it is a different state object than the pattern state — see
+// isInCheckAfterMove, where attacks are judged on the new board but with
+// the pattern from before the move.
+function isSquareAttacked(board, r, c, byColor, state, positionsState) {
   // Pawns: a white pawn attacks from one row below (r+1), black from r-1.
   const pawnRow = byColor === 'w' ? r + 1 : r - 1;
   for (const dc of [-1, 1]) {
@@ -267,7 +348,21 @@ function isSquareAttacked(board, r, c, byColor, state) {
     const oppLast = state.lastMoveByColor[opponent(byColor)];
     const pat = oppLast && oppLast.effectiveType;
     if (pat && pat !== 'j') {
-      for (let jr = 0; jr < board.length; jr++) for (let jc = 0; jc < board[jr].length; jc++) {
+      // Prefer the maintained jester list for this board; fall back to a
+      // scan for hand-built states that carry no list.
+      let jesterPositions = null;
+      const ps = positionsState || state;
+      if (ps && ps.board === board && ps._jesters && Array.isArray(ps._jesters[byColor])) {
+        jesterPositions = ps._jesters[byColor];
+      } else {
+        jesterPositions = [];
+        for (let jr = 0; jr < board.length; jr++) for (let jc = 0; jc < board[jr].length; jc++) {
+          const jp = board[jr][jc];
+          if (jp && jp.type === 'j' && jp.color === byColor) jesterPositions.push({ r: jr, c: jc });
+        }
+      }
+      for (const jpPos of jesterPositions) {
+        const jr = jpPos.r, jc = jpPos.c;
         const jp = board[jr][jc];
         if (!jp || jp.type !== 'j' || jp.color !== byColor) continue;
         const dr = r - jr, dc = c - jc;
@@ -275,7 +370,8 @@ function isSquareAttacked(board, r, c, byColor, state) {
           if (dr === (byColor === 'w' ? -1 : 1) && Math.abs(dc) === 1) return true;
         } else if (pat === 'n') {
           if ((Math.abs(dr) === 2 && Math.abs(dc) === 1) || (Math.abs(dr) === 1 && Math.abs(dc) === 2)) return true;
-        } else if (pat === 'k') {
+        } else if (pat === 'k' || pat === 'c') {
+          // Tracing a cheese: one square in any direction, like a king.
           if (Math.max(Math.abs(dr), Math.abs(dc)) === 1) return true;
         } else if (pat === 's') {
           // Soldier pattern: orthogonal neighbours, plus forward diagonals only.
@@ -331,7 +427,7 @@ function isSquareAttacked(board, r, c, byColor, state) {
 }
 
 function isInCheck(state, color) {
-  const k = findKing(state.board, color);
+  const k = kingPosition(state, color);
   return k ? isSquareAttacked(state.board, k.r, k.c, opponent(color), state) : false;
 }
 
@@ -341,8 +437,9 @@ function isInCheck(state, color) {
 // pattern has already changed to trace the move just made — using that would
 // let a king walk out of a knight-pattern check by simply moving.)
 function isInCheckAfterMove(next, color, prevState) {
-  const k = findKing(next.board, color);
-  return k ? isSquareAttacked(next.board, k.r, k.c, opponent(color), prevState) : false;
+  const k = kingPosition(next, color);
+  // Pattern from prevState, jester positions from next (its board).
+  return k ? isSquareAttacked(next.board, k.r, k.c, opponent(color), prevState, next) : false;
 }
 
 function generatePseudoMoves(state, color) {
@@ -504,8 +601,10 @@ function generatePseudoMoves(state, color) {
             add(r, c, nr, nc, { isEnPassant: true, mimicType: 'p' });
           }
         }
-      } else if (target === 'n' || target === 'k') {
-        // King pattern is a single step only — a jester never castles.
+      } else if (target === 'n' || target === 'k' || target === 'c') {
+        // King/cheese pattern is a single step only — a jester never castles.
+        // (Tracing a cheese used to fall through every branch and immobilise
+        // the jester entirely.)
         const offsets = target === 'n'
           ? [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]]
           : [[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]];
@@ -665,33 +764,155 @@ function applyMove(state, move) {
     to: { ...move.to }
   };
 
+  // Maintained jester/king trackers only change when one of those pieces
+  // itself moved or was captured (promotions of a jester included, since
+  // the jester is then gone) — refreshing on every applyMove would rescan
+  // the board for every pseudo-legal move in search.
+  if (state._jesters && (piece.type === 'j' || (captured && captured.type === 'j') ||
+      (move.explodedPiece && move.explodedPiece.type === 'j'))) refreshJesters(state);
+  if (state._kings && (piece.type === 'k' || (captured && captured.type === 'k'))) refreshKings(state);
   state.turn = opponent(state.turn);
   return move;
+}
+
+// Full legality of one pseudo-legal move: destination restrictions plus
+// "own king not left in check". Split out so quiescence search can test
+// only its capture moves instead of cloning the board for every move.
+// Destination-only restrictions, shared by the clone-based legality test
+// (UI) and the make/unmake one (search).
+function destIllegal(state, move, color) {
+  // Cheese can never be captured, and the enemy king can never be captured
+  // either: any move landing on an enemy cheese or king is illegal for
+  // every piece (pawns, sliders, knights, jesters tracing any pattern...).
+  // (Normal play never reaches king captures because checkmate ends the
+  // game first, but modded/fairy positions otherwise allowed them.)
+  const destPiece = state.board[move.to.r][move.to.c];
+  if (destPiece && destPiece.color !== color && (destPiece.type === 'c' || destPiece.type === 'k')) return true;
+  // A king may never capture a miner (it would explode and destroy the
+  // capturer — the king is exempt). Every other piece may capture it.
+  if (destPiece && destPiece.color !== color && destPiece.type === 'm' &&
+      move.piece && move.piece.type === 'k') return true;
+  return false;
+}
+
+function isLegalMove(state, move, color) {
+  if (destIllegal(state, move, color)) return false;
+  if (move.isCastle) {
+    const enemy = opponent(color);
+    const passingC = move.isCastle === 'K' ? 5 : 3;
+    if (isSquareAttacked(state.board, move.from.r, move.from.c, enemy, state) ||
+        isSquareAttacked(state.board, move.from.r, passingC, enemy, state)) return false;
+  }
+  const next = cloneState(state);
+  applyMove(next, cloneMove(move));
+  return !isInCheckAfterMove(next, color, state);
 }
 
 function generateLegalMoves(state, color) {
   const legal = [];
   for (const move of generatePseudoMoves(state, color)) {
-    // Cheese can never be captured, and the enemy king can never be captured
-    // either: any move landing on an enemy cheese or king is illegal for
-    // every piece (pawns, sliders, knights, jesters tracing any pattern...).
-    // (Normal play never reaches king captures because checkmate ends the
-    // game first, but modded/fairy positions otherwise allowed them.)
-    const destPiece = state.board[move.to.r][move.to.c];
-    if (destPiece && destPiece.color !== color && (destPiece.type === 'c' || destPiece.type === 'k')) continue;
-    // A king may never capture a miner (it would explode and destroy the
-    // capturer — the king is exempt). Every other piece may capture it.
-    if (destPiece && destPiece.color !== color && destPiece.type === 'm' &&
-        move.piece && move.piece.type === 'k') continue;
-    if (move.isCastle) {
-      const enemy = opponent(color);
-      const passingC = move.isCastle === 'K' ? 5 : 3;
-      if (isSquareAttacked(state.board, move.from.r, move.from.c, enemy, state) ||
-          isSquareAttacked(state.board, move.from.r, passingC, enemy, state)) continue;
-    }
-    const next = cloneState(state);
-    applyMove(next, cloneMove(move));
-    if (!isInCheckAfterMove(next, color, state)) legal.push(move);
+    if (isLegalMove(state, move, color)) legal.push(move);
+  }
+  return legal;
+}
+
+// Existence check only: stops at the first legal move. Used by quiescence
+// search to tell "actually terminal" from "standing pat is fine".
+function anyLegalMove(state, color) {
+  for (const move of generatePseudoMoves(state, color)) {
+    if (isLegalMoveInPlace(state, move, color)) return true;
+  }
+  return false;
+}
+
+/* ---- Make/unmake for search ----
+   Clone-per-move generation was the engine's speed ceiling (every node
+   cloned the whole board once per pseudo-legal move). Search now mutates
+   one cloned root state in place and undoes each move afterwards — every
+   loop that makes a move undoes it in a `finally`, so even a search
+   timeout unwinding the stack leaves the state exactly as it found it.
+   The root entry points clone the live game state first, so the game
+   itself is never the object being mutated. */
+function makeMove(state, move) {
+  const undo = {
+    move,
+    piece: state.board[move.from.r][move.from.c] ? { ...state.board[move.from.r][move.from.c] } : null,
+    prevCastling: { ...state.castling },
+    prevEnPassant: state.enPassant ? { ...state.enPassant } : null,
+    prevHalfmove: state.halfmove,
+    prevFullmove: state.fullmove,
+    prevTurn: state.turn,
+    prevLastW: state.lastMoveByColor ? state.lastMoveByColor.w : null,
+    prevLastB: state.lastMoveByColor ? state.lastMoveByColor.b : null,
+    prevJesters: state._jesters || null,
+    prevKings: state._kings || null,
+    applied: null,
+    captured: null
+  };
+  const applied = cloneMove(move);
+  applyMove(state, applied);
+  undo.applied = applied;
+  undo.captured = applied.capturedPiece ? { ...applied.capturedPiece } : null;
+  return undo;
+}
+
+function unmakeMove(state, undo) {
+  const move = undo.move;
+  const applied = undo.applied;
+  state.castling = undo.prevCastling;
+  state.enPassant = undo.prevEnPassant;
+  state.halfmove = undo.prevHalfmove;
+  state.fullmove = undo.prevFullmove;
+  state.turn = undo.prevTurn;
+  if (state.lastMoveByColor) {
+    state.lastMoveByColor.w = undo.prevLastW;
+    state.lastMoveByColor.b = undo.prevLastB;
+  }
+  if (undo.prevJesters) state._jesters = undo.prevJesters;
+  if (undo.prevKings) state._kings = undo.prevKings;
+  if (applied && applied.isCastle === 'K') {
+    state.board[move.to.r][7] = state.board[move.to.r][5];
+    state.board[move.to.r][5] = null;
+  } else if (applied && applied.isCastle === 'Q') {
+    state.board[move.to.r][0] = state.board[move.to.r][3];
+    state.board[move.to.r][3] = null;
+  }
+  state.board[move.to.r][move.to.c] = null;
+  if (undo.captured) {
+    if (applied && applied.isEnPassant) state.board[move.from.r][move.to.c] = { ...undo.captured };
+    else state.board[move.to.r][move.to.c] = { ...undo.captured };
+  }
+  state.board[move.from.r][move.from.c] = undo.piece ? { ...undo.piece } : null;
+}
+
+// Legality by making the move in place and checking the king, with the
+// pre-move jester pattern (exactly the discipline of isInCheckAfterMove).
+function isLegalMoveInPlace(state, move, color) {
+  if (destIllegal(state, move, color)) return false;
+  if (move.isCastle) {
+    const enemy = opponent(color);
+    const passingC = move.isCastle === 'K' ? 5 : 3;
+    if (isSquareAttacked(state.board, move.from.r, move.from.c, enemy, state) ||
+        isSquareAttacked(state.board, move.from.r, passingC, enemy, state)) return false;
+  }
+  const patternState = {
+    blocked: state.blocked,
+    lastMoveByColor: state.lastMoveByColor
+      ? { w: state.lastMoveByColor.w, b: state.lastMoveByColor.b } : null
+  };
+  const undo = makeMove(state, move);
+  try {
+    const k = kingPosition(state, color);
+    return !k || !isSquareAttacked(state.board, k.r, k.c, opponent(color), patternState, state);
+  } finally {
+    unmakeMove(state, undo);
+  }
+}
+
+function generateLegalMovesInPlace(state, color) {
+  const legal = [];
+  for (const move of generatePseudoMoves(state, color)) {
+    if (isLegalMoveInPlace(state, move, color)) legal.push(move);
   }
   return legal;
 }
@@ -797,6 +1018,8 @@ function evaluate(state) {
   const pawns = { w: [], b: [] };
   let queens = 0, nonPawnMaterial = 0;
   const eRows = state.board.length, eCols = state.board[0] ? state.board[0].length : 0;
+  const pawnFiles = { w: Array(eCols).fill(0), b: Array(eCols).fill(0) };
+  for (const col of ['w', 'b']) for (const pwn of pawns[col]) pawnFiles[col][pwn.c]++;
   for (let r = 0; r < eRows; r++) for (let c = 0; c < eCols; c++) {
     const p = state.board[r][c];
     if (!p) continue;
@@ -813,6 +1036,72 @@ function evaluate(state) {
     const enemy = pawns[opponent(color)];
     return !enemy.some(ep => Math.abs(ep.c - c) <= 1 && (color === 'w' ? ep.r < r : ep.r > r));
   };
+  // Squares attacked by each side's pawns (for the hanging-piece term) and a
+  // cheap pseudo-legal mobility count (empty/enemy landing squares, blocked
+  // by removed squares and friendly pieces; the cat slips past friendly
+  // pieces without counting them as landings, exactly as it moves).
+  const eBoard = state.board;
+  const pawnAtk = {
+    w: Array.from({ length: eRows }, () => Array(eCols).fill(0)),
+    b: Array.from({ length: eRows }, () => Array(eCols).fill(0))
+  };
+  for (const col of ['w', 'b']) {
+    const dir = col === 'w' ? -1 : 1;
+    for (const pwn of pawns[col]) for (const dc of [-1, 1]) {
+      const nr = pwn.r + dir, nc = pwn.c + dc;
+      if (nr >= 0 && nr < eRows && nc >= 0 && nc < eCols) pawnAtk[col][nr][nc]++;
+    }
+  }
+  const mobilityCount = (type, color, r, c) => {
+    let n = 0;
+    const lands = (nr, nc) => {
+      if (nr < 0 || nr >= eRows || nc < 0 || nc >= eCols) return false;
+      if (isBlockedIn(state.blocked, nr, nc)) return false;
+      const t = eBoard[nr][nc];
+      return !t || t.color !== color;
+    };
+    if (type === 'p') {
+      const dir = color === 'w' ? -1 : 1;
+      if (lands(r + dir, c) && !eBoard[r + dir][c]) n++;
+      for (const dc of [-1, 1]) {
+        const t = inBounds(r + dir, c + dc, eBoard) ? eBoard[r + dir][c + dc] : null;
+        if (t && t.color !== color) n++;
+      }
+    } else if (type === 'n' || type === 'k' || type === 'c' || type === 's') {
+      const offsets = type === 'n'
+        ? [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]]
+        : type === 's'
+          ? [[-1,0],[1,0],[0,-1],[0,1]]
+          : [[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]];
+      for (const [dr, dc] of offsets) if (lands(r + dr, c + dc)) n++;
+      if (type === 's') { // plus forward-diagonal captures only
+        const dir = color === 'w' ? -1 : 1;
+        for (const dc of [-1, 1]) {
+          const t = inBounds(r + dir, c + dc, eBoard) ? eBoard[r + dir][c + dc] : null;
+          if (t && t.color !== color) n++;
+        }
+      }
+    } else if (type === 'b' || type === 'r' || type === 'q' || type === 'm' || type === 't') {
+      const dirs = [];
+      if (type === 'b' || type === 't' || type === 'q') dirs.push([-1,-1], [-1,1], [1,-1], [1,1]);
+      if (type === 'r' || type === 'm' || type === 'q') dirs.push([-1,0], [1,0], [0,-1], [0,1]);
+      const maxStep = (type === 'm' || type === 't') ? 3 : Math.max(eRows, eCols);
+      for (const [dr, dc] of dirs) {
+        for (let step = 1; step <= maxStep; step++) {
+          const nr = r + dr * step, nc = c + dc * step;
+          if (nr < 0 || nr >= eRows || nc < 0 || nc >= eCols) break;
+          if (isBlockedIn(state.blocked, nr, nc)) break;
+          const t = eBoard[nr][nc];
+          if (!t) { n++; continue; }
+          if (t.color !== color) { n++; break; }
+          if (type !== 't') break; // friendly piece blocks (cats slip past)
+        }
+      }
+    }
+    return n;
+  };
+  const bishopCounts = { w: 0, b: 0 };
+  const rookPosts = []; // rooks (and miners) for the open-file terms below
   let score = 0;
   for (let r = 0; r < eRows; r++) for (let c = 0; c < eCols; c++) {
     const p = state.board[r][c];
@@ -836,7 +1125,96 @@ function evaluate(state) {
         if (dist <= 2) v += (3 - dist) * 5;
       }
     }
+    // Mobility: reachable squares a piece actually has (a trapped bishop or
+    // a boxed-in rook is worth less than the same piece in the open). A
+    // jester only counts the pattern mobility while its owner is to move —
+    // any other move by the opponent replaces the pattern first.
+    if (p.type === 'j') {
+      if (state.turn === p.color && state.lastMoveByColor) {
+        const patEntry = state.lastMoveByColor[opponent(p.color)];
+        const pat = patEntry && patEntry.effectiveType;
+        if (pat && pat !== 'j') {
+          v += (MOBILITY_WEIGHT[pat] || 2) * mobilityCount(pat, p.color, r, c);
+          // ...and the jester is briefly worth its pattern, not its base value.
+          if (JESTER_PATTERN_VALUES[pat]) v += Math.round((JESTER_PATTERN_VALUES[pat] - VALUES.j) * 0.5);
+        }
+      }
+    } else {
+      v += (MOBILITY_WEIGHT[p.type] || 2) * mobilityCount(p.type, p.color, r, c);
+    }
+    // Hanging to an enemy pawn and undefended by an own pawn: dock a slice
+    // of the piece's value. Miners are exempt (capturing one destroys the
+    // capturer — being attacked by a pawn is a trap, not a weakness) and so
+    // is cheese (it can never be captured at all).
+    if (p.type !== 'k' && p.type !== 'c' && p.type !== 'm') {
+      if (pawnAtk[opponent(p.color)][r][c] > 0 && pawnAtk[p.color][r][c] === 0) {
+        v -= Math.round(VALUES[p.type] * 0.10);
+      }
+    }
+    // Cheese works best huddled by its own king (a shield the enemy can
+    // never capture) and as an attacker next to the enemy king.
+    if (p.type === 'c') {
+      const ownKing = kings[p.color], foeKing = kings[opponent(p.color)];
+      if (ownKing) {
+        const d = Math.max(Math.abs(ownKing.r - r), Math.abs(ownKing.c - c));
+        if (d === 1) v += 18; else if (d === 2) v += 10;
+      }
+      if (foeKing) {
+        const d = Math.max(Math.abs(foeKing.r - r), Math.abs(foeKing.c - c));
+        v += Math.max(0, 10 - d * 3);
+      }
+    }
+    if (p.type === 'b') bishopCounts[p.color]++;
+    if (p.type === 'r' || p.type === 'm') rookPosts.push({ color: p.color, r, c, type: p.type });
     score += p.color === 'w' ? v : -v;
+  }
+  // Bishop pair: two bishops cover both colours and are worth more than
+  // the sum of their tables.
+  if (bishopCounts.w >= 2) score += 30;
+  if (bishopCounts.b >= 2) score -= 30;
+  // Pawn structure: doubled pawns are weaker, and a pawn with no friendly
+  // pawn on either neighbouring file (isolated) can never be defended by one.
+  for (const col of ['w', 'b']) {
+    const sign = col === 'w' ? 1 : -1;
+    for (let c = 0; c < eCols; c++) {
+      const cnt = pawnFiles[col][c];
+      if (!cnt) continue;
+      if (cnt > 1) score -= sign * (cnt - 1) * 12;
+      const neighbour = (c > 0 && pawnFiles[col][c - 1] > 0) || (c < eCols - 1 && pawnFiles[col][c + 1] > 0);
+      if (!neighbour) score -= sign * cnt * 12;
+    }
+  }
+  // Rook posts: a rook (half credit for a miner) is stronger on an open file,
+  // a little stronger on a semi-open file, and on the penultimate rank.
+  for (const rp of rookPosts) {
+    const sign = rp.color === 'w' ? 1 : -1;
+    const ownPawns = pawnFiles[rp.color][rp.c] > 0;
+    const foePawns = pawnFiles[opponent(rp.color)][rp.c] > 0;
+    let bonus = 0;
+    if (!ownPawns && !foePawns) bonus = rp.type === 'r' ? 15 : 8;
+    else if (!ownPawns && foePawns) bonus = rp.type === 'r' ? 7 : 3;
+    if (rp.type === 'r' && (rp.color === 'w' ? rp.r === 1 : rp.r === eRows - 2)) bonus += 10;
+    score += sign * bonus;
+  }
+  // King shelter (middlegame only, fading with the tapered king table):
+  // own pawns beside/in front of the king are a shield; a king standing on
+  // a file with no own pawn gives the enemy a free highway in.
+  {
+    const mgWeight = 1 - endgameWeight;
+    if (mgWeight > 0) for (const col of ['w', 'b']) {
+      const king = kings[col];
+      if (!king) continue;
+      const sign = col === 'w' ? 1 : -1;
+      const front = col === 'w' ? -1 : 1;
+      let shield = 0;
+      const isOwnPawn = (rr, cc) => rr >= 0 && rr < eRows && cc >= 0 && cc < eCols &&
+        eBoard[rr][cc] && eBoard[rr][cc].type === 'p' && eBoard[rr][cc].color === col;
+      for (const dc of [-1, 0, 1]) if (isOwnPawn(king.r + front, king.c + dc)) shield++;
+      for (const dc of [-1, 1]) if (isOwnPawn(king.r, king.c + dc)) shield++;
+      let shelter = Math.min(3, shield) * 7 * mgWeight;
+      if (pawnFiles[col][king.c] === 0) shelter -= 10 * mgWeight;
+      score += sign * shelter;
+    }
   }
   // Mop-up: when a side is up a rook or more, reward closing the distance
   // between the kings and herding the losing king to the edge. The amounts
@@ -851,13 +1229,115 @@ function evaluate(state) {
   return Math.round(score);
 }
 
-function orderMoves(state, moves) {
+/* ---- Transposition table + move-ordering heuristics ----
+   The table is what lets the Cheese Guide search several plies deeper in
+   the same wall-clock budget: iterative deepening re-searches the same
+   positions at every depth, and transpositions reached by different move
+   orders collapse into one subtree. Keys must capture everything that
+   changes how a position plays: pieces, removed (blocked) squares, side
+   to move, castling rights, the en-passant target, and — when a jester is
+   present — the patterns both jesters are currently tracing. Mate scores
+   are stored ply-adjusted so a mate found deep still reports correctly
+   when the same entry is hit from a shallower ply. */
+const TT_LIMIT = 600000;
+const transpositionTable = new Map();
+let searchKillers = [];
+let searchHistory = new Map();
+let searchNodes = 0;
+
+function moveKey(m) { return m.from.r + ',' + m.from.c + '-' + m.to.r + ',' + m.to.c; }
+function sameMove(a, b) {
+  return !!a && !!b &&
+    a.from.r === b.from.r && a.from.c === b.from.c &&
+    a.to.r === b.to.r && a.to.c === b.to.c &&
+    (a.promotion || null) === (b.promotion || null) &&
+    (a.mimicType || null) === (b.mimicType || null) &&
+    (a.isCastle || null) === (b.isCastle || null) &&
+    !!a.isEnPassant === !!b.isEnPassant;
+}
+function encodeMove(m) {
+  return m ? {
+    from: { r: m.from.r, c: m.from.c }, to: { r: m.to.r, c: m.to.c },
+    promotion: m.promotion || null, mimicType: m.mimicType || null,
+    isCastle: m.isCastle || null, isEnPassant: !!m.isEnPassant, isDouble: !!m.isDouble
+  } : null;
+}
+function ttKey(state) {
+  const rows = state.board.length, cols = state.board[0] ? state.board[0].length : 0;
+  let key = '', hasJester = false;
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    if (isBlockedIn(state.blocked, r, c)) { key += '#'; continue; }
+    const p = state.board[r][c];
+    if (!p) { key += '.'; continue; }
+    if (p.type === 'j') hasJester = true;
+    key += p.color === 'w' ? p.type.toUpperCase() : p.type;
+  }
+  const C = state.castling || {};
+  key += '|' + rows + 'x' + cols + state.turn +
+    (C.wK ? 'K' : '') + (C.wQ ? 'Q' : '') + (C.bK ? 'k' : '') + (C.bQ ? 'q' : '') +
+    '|' + (state.enPassant ? state.enPassant.r * cols + state.enPassant.c : '-');
+  if (hasJester && state.lastMoveByColor) {
+    const lw = state.lastMoveByColor.w, lb = state.lastMoveByColor.b;
+    key += '|' + (lw && lw.effectiveType ? lw.effectiveType : '-') + (lb && lb.effectiveType ? lb.effectiveType : '-');
+  }
+  return key;
+}
+function ttStoreAdjust(score, ply) {
+  if (score > MATE_SCORE - 1000) return score + ply;
+  if (score < -MATE_SCORE + 1000) return score - ply;
+  return score;
+}
+function ttProbeAdjust(score, ply) {
+  if (score > MATE_SCORE - 1000) return score - ply;
+  if (score < -MATE_SCORE + 1000) return score + ply;
+  return score;
+}
+function resetSearchHeuristics() {
+  searchKillers = [];
+  searchHistory = new Map();
+  if (transpositionTable.size > TT_LIMIT) transpositionTable.clear();
+}
+function addKiller(ply, move) {
+  const list = searchKillers[ply] || (searchKillers[ply] = []);
+  if (list.some(k => sameMove(k, move))) return;
+  list.unshift(encodeMove(move));
+  if (list.length > 2) list.length = 2;
+}
+function addHistory(move, depth) {
+  const key = moveKey(move);
+  searchHistory.set(key, (searchHistory.get(key) || 0) + depth * depth);
+}
+
+// MVV-LVA for captures/promotions, then the TT move, killers and history
+// for quiet moves. Ordering is what makes alpha-beta prune: a good first
+// move turns most of the tree into cheap refutations.
+function orderMoves(state, moves, ttMove, killerPly) {
+  const killers = (ttMove === undefined && killerPly === undefined)
+    ? null
+    : (searchKillers && killerPly !== undefined ? searchKillers[killerPly] : null);
   return moves
     .map(m => {
-      const victim = m.isEnPassant ? VALUES.p : (state.board[m.to.r][m.to.c] ? VALUES[state.board[m.to.r][m.to.c].type] : 0);
-      const attacker = VALUES[(m.piece || state.board[m.from.r][m.from.c]).type];
-      let s = victim * 10 - attacker / 10;
-      if (m.promotion === 'q') s += 9000;
+      let s;
+      const dest = state.board[m.to.r][m.to.c];
+      const attackerType = (m.piece || state.board[m.from.r][m.from.c]).type;
+      if (ttMove && sameMove(m, ttMove)) {
+        s = 10000000;
+      } else if (m.promotion || m.isEnPassant || dest) {
+        const victim = m.isEnPassant ? VALUES.p : (dest ? VALUES[dest.type] : 0);
+        s = 1000000 + victim * 10 - VALUES[attackerType];
+        if (m.promotion) s += m.promotion === 'q' ? 9000 : (VALUES[m.promotion] || 0);
+        // Capturing a miner destroys the capturer, so demote rich captures
+        // of it below ordinary captures (the search still scores the line
+        // exactly — this is only about trying the good moves first).
+        if (dest && dest.type === 'm') s -= VALUES[attackerType] * 2;
+      } else {
+        s = 0;
+        if (killers) {
+          const idx = killers.findIndex(k => sameMove(m, k));
+          if (idx >= 0) s = 900000 - idx * 100000;
+        }
+        if (!s && searchHistory) s = Math.min(800000, searchHistory.get(moveKey(m)) || 0);
+      }
       return { m, s };
     })
     .sort((a, b) => b.s - a.s)
@@ -877,51 +1357,80 @@ function checkSearchDeadline() {
 }
 
 function qsearch(state, alpha, beta, ply) {
+  searchNodes++;
   checkSearchDeadline();
-  const moves = generateLegalMoves(state, state.turn);
-  if (moves.length === 0) {
-    if (isInCheck(state, state.turn)) {
-      // Ply-adjusted like the main search, so a faster mate always outranks
-      // a slower one instead of tying with it at exactly MATE_SCORE.
-      const mate = MATE_SCORE - (ply || 0);
-      return state.turn === 'w' ? -mate : mate;
+  ply = ply || 0;
+  if (ply >= 64) return evaluate(state); // safety valve against endless check/capture chains
+  const inCheck = isInCheck(state, state.turn);
+  const maximizing = state.turn === 'w';
+  if (!inCheck) {
+    if (state.halfmove >= 100) return 0; // fifty-move rule (mate is impossible out of check)
+    const standPat = evaluate(state);
+    // Standing pat is only sound if a legal move exists (otherwise this is
+    // stalemate, worth 0, not the static eval). anyLegalMove usually finds
+    // one immediately, so this stays cheap.
+    if (maximizing) {
+      if (standPat >= beta) return anyLegalMove(state, state.turn) ? standPat : 0;
+      alpha = Math.max(alpha, standPat);
+    } else {
+      if (standPat <= alpha) return anyLegalMove(state, state.turn) ? standPat : 0;
+      beta = Math.min(beta, standPat);
     }
-    return 0; // stalemate
-  }
-  if (state.halfmove >= 100) return 0; // fifty-move rule
-  const standPat = evaluate(state);
-  const captures = orderMoves(state, moves.filter(m =>
-    m.isEnPassant || m.promotion || state.board[m.to.r][m.to.c]));
-  if (state.turn === 'w') {
+    // Only captures/promotions are searched — and only those are tested for
+    // legality, instead of cloning the board for every pseudo-legal move.
+    const captures = orderMoves(state, generatePseudoMoves(state, state.turn)
+      .filter(m => m.isEnPassant || m.promotion || state.board[m.to.r][m.to.c])
+      .filter(m => isLegalMoveInPlace(state, m, state.turn)));
+    if (captures.length === 0) {
+      return anyLegalMove(state, state.turn) ? standPat : 0;
+    }
     let best = standPat;
-    if (best >= beta) return best;
-    alpha = Math.max(alpha, best);
     for (const m of captures) {
-      const next = cloneState(state);
-      applyMove(next, cloneMove(m));
-      best = Math.max(best, qsearch(next, alpha, beta, (ply || 0) + 1));
-      alpha = Math.max(alpha, best);
+      const undo = makeMove(state, m);
+      let score;
+      try { score = qsearch(state, alpha, beta, ply + 1); } finally { unmakeMove(state, undo); }
+      if (maximizing) {
+        best = Math.max(best, score); alpha = Math.max(alpha, best);
+      } else {
+        best = Math.min(best, score); beta = Math.min(beta, best);
+      }
       if (alpha >= beta) break;
     }
     return best;
   }
-  let best = standPat;
-  if (best <= alpha) return best;
-  beta = Math.min(beta, best);
-  for (const m of captures) {
-    const next = cloneState(state);
-    applyMove(next, cloneMove(m));
-    best = Math.min(best, qsearch(next, alpha, beta, (ply || 0) + 1));
-    beta = Math.min(beta, best);
+  // In check there is no stand-pat: every legal evasion must be searched,
+  // or the engine would happily "stand pat" out of a mating net and miseval
+  // every checking line that reaches the horizon.
+  const moves = generateLegalMovesInPlace(state, state.turn);
+  if (moves.length === 0) {
+    // Ply-adjusted like the main search, so a faster mate always outranks
+    // a slower one instead of tying with it at exactly MATE_SCORE.
+    const mate = MATE_SCORE - ply;
+    return maximizing ? -mate : mate;
+  }
+  if (state.halfmove >= 100) return 0;
+  const ordered = orderMoves(state, moves);
+  let best = maximizing ? -Infinity : Infinity;
+  for (const m of ordered) {
+    const undo = makeMove(state, m);
+    let score;
+    try { score = qsearch(state, alpha, beta, ply + 1); } finally { unmakeMove(state, undo); }
+    if (maximizing) {
+      best = Math.max(best, score); alpha = Math.max(alpha, best);
+    } else {
+      best = Math.min(best, score); beta = Math.min(beta, best);
+    }
     if (alpha >= beta) break;
   }
   return best;
 }
 
-function search(state, depth, alpha, beta, ply) {
+function search(state, depth, alpha, beta, ply, extensionsUsed) {
+  searchNodes++;
   checkSearchDeadline();
-  if (depth === 0) return qsearch(state, alpha, beta, ply);
-  const moves = generateLegalMoves(state, state.turn);
+  ply = ply || 0;
+  if (depth <= 0) return qsearch(state, alpha, beta, ply);
+  const moves = generateLegalMovesInPlace(state, state.turn);
   if (moves.length === 0) {
     if (isInCheck(state, state.turn)) {
       return state.turn === 'w' ? -MATE_SCORE + ply : MATE_SCORE - ply; // mated side loses
@@ -929,56 +1438,128 @@ function search(state, depth, alpha, beta, ply) {
     return 0; // stalemate
   }
   if (state.halfmove >= 100) return 0; // fifty-move rule: a won game left too long is drawn
-  const ordered = orderMoves(state, moves);
-  if (state.turn === 'w') {
-    let best = -Infinity;
-    for (const m of ordered) {
-      const next = cloneState(state);
-      applyMove(next, cloneMove(m));
-      best = Math.max(best, search(next, depth - 1, alpha, beta, ply + 1));
-      alpha = Math.max(alpha, best);
-      if (beta <= alpha) break;
-    }
-    return best;
-  } else {
-    let best = Infinity;
-    for (const m of ordered) {
-      const next = cloneState(state);
-      applyMove(next, cloneMove(m));
-      best = Math.min(best, search(next, depth - 1, alpha, beta, ply + 1));
-      beta = Math.min(beta, best);
-      if (beta <= alpha) break;
-    }
-    return best;
+  const maximizing = state.turn === 'w';
+  const inCheck = isInCheck(state, state.turn);
+  // Check extension: a side that is in check gets one extra ply to find its
+  // evasion, so forced mates are not lost at the horizon. Extensions are
+  // budgeted per line so a perpetual-check sequence cannot recurse forever.
+  const extend = inCheck && (extensionsUsed || 0) < 2;
+  const effDepth = extend ? depth + 1 : depth;
+  const childDepth = effDepth - 1;
+  const childExtensions = extend ? (extensionsUsed || 0) + 1 : (extensionsUsed || 0);
+
+  // Transposition table probe (mate scores are ply-adjusted on the way in).
+  const origAlpha = alpha, origBeta = beta;
+  const key = ttKey(state);
+  const entry = transpositionTable.get(key);
+  let ttMove = entry && entry.m ? entry.m : null;
+  if (entry && entry.d >= effDepth) {
+    const s = ttProbeAdjust(entry.s, ply);
+    if (entry.f === 0) return s; // exact
+    if (entry.f === 1) alpha = Math.max(alpha, s); else beta = Math.min(beta, s); // lower / upper bound
+    if (alpha >= beta) return s;
   }
+
+  const ordered = orderMoves(state, moves, ttMove, ply);
+  let best = maximizing ? -Infinity : Infinity;
+  let bestMove = null;
+  for (const m of ordered) {
+    const undo = makeMove(state, m);
+    let score;
+    try { score = search(state, childDepth, alpha, beta, ply + 1, childExtensions); } finally { unmakeMove(state, undo); }
+    if (maximizing ? score > best : score < best) { best = score; bestMove = m; }
+    if (maximizing) alpha = Math.max(alpha, best); else beta = Math.min(beta, best);
+    if (alpha >= beta) {
+      // Beta cutoff: reward quiet moves that refuted the search.
+      const isCapture = m.isEnPassant || m.promotion || state.board[m.to.r][m.to.c];
+      if (!isCapture) { addKiller(ply, m); addHistory(m, effDepth); }
+      break;
+    }
+  }
+  // Store (exact / lower / upper bound against the original window).
+  if (!entry || effDepth >= entry.d) {
+    const flag = best <= origAlpha ? 2 : best >= origBeta ? 1 : 0;
+    transpositionTable.set(key, { d: effDepth, s: ttStoreAdjust(best, ply), f: flag, m: encodeMove(bestMove) });
+  }
+  return best;
 }
 
-function findBestMove(state, depth, opts) {
-  const blunderChance = (opts && opts.chance) || 0;   // Elo bots: chance to play a sub-optimal move
-  const blunderWindow = (opts && opts.window) || 0;   // ...chosen among moves within this many centipawns of best
-  const moves = orderMoves(state, generateLegalMoves(state, state.turn));
-  if (moves.length === 0) return null;
+// Scores every root move, keeping the alpha-beta window for speed — but a
+// score that merely *equals* the current best under a narrowed window is
+// only a bound, not proof of a tie (the move may be strictly worse, with
+// its true score anywhere below the window). The old root loop treated
+// those bounds as ties and picked randomly among them, frequently
+// returning a move a pawn or more worse than the best one found. Suspected
+// ties are re-searched with a full window to get their exact score.
+function searchRootMoves(state, depth, orderedMoves) {
   const maximizing = state.turn === 'w';
   let bestScore = maximizing ? -Infinity : Infinity;
   let bestMoves = [];
   let alpha = -Infinity, beta = Infinity;
-  for (const m of moves) {
-    const next = cloneState(state);
-    applyMove(next, cloneMove(m));
-    const score = search(next, depth - 1, alpha, beta, 1);
-    const better = maximizing ? score > bestScore : score < bestScore;
-    if (better) { bestScore = score; bestMoves = [m]; }
+  const scoreMove = (m, a, b) => {
+    const undo = makeMove(state, m);
+    try { return search(state, depth - 1, a, b, 1); } finally { unmakeMove(state, undo); }
+  };
+  for (const m of orderedMoves) {
+    const windowNarrowed = maximizing ? alpha > -Infinity : beta < Infinity;
+    let score = scoreMove(m, alpha, beta);
+    if (score === bestScore && windowNarrowed) {
+      score = scoreMove(m, -Infinity, Infinity); // exact re-search to verify the tie
+    }
+    if (maximizing ? score > bestScore : score < bestScore) { bestScore = score; bestMoves = [m]; }
     else if (score === bestScore) bestMoves.push(m);
     if (maximizing) alpha = Math.max(alpha, score); else beta = Math.min(beta, score);
   }
+  return { bestScore, bestMoves };
+}
+
+// Rebuilds the principal variation from the transposition table: follow
+// each position's stored best move. Best-effort — stops when the table has
+// no entry, a position repeats, or the game ends.
+function extractPV(state, firstMove, maxPlies) {
+  const pv = [];
+  let cur = cloneState(state);
+  let move = firstMove;
+  const seen = new Set();
+  for (let ply = 0; ply < (maxPlies || 8) && move; ply++) {
+    const chosen = generateLegalMoves(cur, cur.turn).find(m => sameMove(m, move));
+    if (!chosen) break;
+    const after = cloneState(cur);
+    const applied = cloneMove(chosen);
+    applyMove(after, applied);
+    pv.push(toSAN(cur, applied, after));
+    cur = after;
+    if (gameStatus(cur).over) break;
+    const key = ttKey(cur);
+    if (seen.has(key)) break;
+    seen.add(key);
+    const entry = transpositionTable.get(key);
+    move = entry && entry.m ? entry.m : null;
+  }
+  return pv;
+}
+
+function findBestMove(inputState, depth, opts) {
+  const blunderChance = (opts && opts.chance) || 0;   // Elo bots: chance to play a sub-optimal move
+  const blunderWindow = (opts && opts.window) || 0;   // ...chosen among moves within this many centipawns of best
+  resetSearchHeuristics();
+  searchNodes = 0;
+  const state = cloneState(inputState); // search mutates in place (make/unmake); keep the game untouched
+  const moves = orderMoves(state, generateLegalMoves(state, state.turn));
+  if (moves.length === 0) return null;
+  const maximizing = state.turn === 'w';
+  const root = searchRootMoves(state, depth, moves);
+  const bestScore = root.bestScore;
+  const bestMoves = root.bestMoves;
   // Elo bots: weaker bots sometimes pick a sub-optimal move (within the
   // bot's centipawn window of best, scored at this bot's search depth) so
   // they feel beatable/human. Stronger bots blunder rarely and narrowly.
   if (blunderChance > 0 && blunderWindow > 0 && moves.length > 1 && Math.random() < blunderChance) {
     const scored = moves.map(m => {
-      const next = cloneState(state);
-      applyMove(next, cloneMove(m));
-      return { m, s: search(next, depth - 1, -Infinity, Infinity, 1) };
+      const undo = makeMove(state, m);
+      let s;
+      try { s = search(state, depth - 1, -Infinity, Infinity, 1); } finally { unmakeMove(state, undo); }
+      return { m, s };
     });
     scored.sort((a, b) => maximizing ? b.s - a.s : a.s - b.s);
     const best = scored[0].s;
@@ -1008,57 +1589,168 @@ function isEndgamePosition(state) {
   return s.queens === 0 || s.nonPawnMaterial <= 3000 || s.pieces <= 12;
 }
 
-// Search plan for the offline Cheese Guide: the middlegame keeps the plain
-// depth-3 search; an endgame gets iterative deepening under a time budget,
-// so it searches as deep as the position allows without freezing the page
-// on high-branching positions (where a fixed deep search would take seconds).
+// Search plan for the offline Cheese Guide: iterative deepening under a
+// wall-clock budget in EVERY phase (the middlegame used to be capped at a
+// flat depth 3, which is where blunders live). The budget caps how long
+// the page freezes while thinking; the depth cap stops trivial positions
+// (mate in 1, K+P vs K) from burning the whole budget. Earlier depths are
+// reused via the transposition table, so deepening is nearly free until
+// the search genuinely leaves known territory.
 function cheeseGuidePlan(state) {
-  if (!isEndgamePosition(state)) return { maxDepth: 3, timeLimitMs: 0 };
   const { pieces } = positionStats(state);
-  const maxDepth = pieces <= 6 ? 9 : pieces <= 10 ? 7 : pieces <= 16 ? 6 : 5;
-  return { maxDepth, timeLimitMs: 400 };
+  if (pieces <= 4) return { maxDepth: 14, timeLimitMs: 600, startDepth: 2 };
+  if (pieces <= 6) return { maxDepth: 12, timeLimitMs: 700, startDepth: 2 };
+  if (pieces <= 10) return { maxDepth: 10, timeLimitMs: 850, startDepth: 2 };
+  if (pieces <= 16) return { maxDepth: 8, timeLimitMs: 1000, startDepth: 2 };
+  if (pieces <= 24) return { maxDepth: 7, timeLimitMs: 1200, startDepth: 2 };
+  return { maxDepth: 7, timeLimitMs: 1350, startDepth: 2 };
 }
 
-// Iterative deepening with a wall-clock budget: searches depth 3, 4, 5, ...
-// (previous best move first, which also sharpens alpha-beta pruning) and
-// keeps the result of the last depth that finished within the budget. A
-// depth that runs over time is abandoned mid-search and discarded.
-function findBestMoveIterative(state, opts) {
+// Human-readable score for the guide status line, from the SEARCH score
+// (not a one-ply static eval of the resulting position). `side` is the
+// root mover; mate distances come from the ply-adjusted mate scores.
+function formatGuideScore(score, side) {
+  const sideScore = side === 'w' ? score : -score;
+  if (Math.abs(sideScore) >= MATE_SCORE - 1000) {
+    const plies = MATE_SCORE - Math.abs(sideScore);
+    const moves = Math.max(1, Math.ceil(plies / 2));
+    return sideScore > 0 ? '# mate in ' + moves : 'mated in ' + moves;
+  }
+  const pawns = sideScore / 100;
+  return Math.abs(pawns) < 0.05 ? 'equal' : (pawns > 0 ? '+' : '') + pawns.toFixed(2);
+}
+
+// SAN line for a UCI sequence (the cloud engine's principal variation),
+// played out on a clone so the live game is untouched.
+function uciLineToSAN(state, uciMoves, maxPlies) {
+  const sans = [];
+  let cur = cloneState(state);
+  for (const uci of (uciMoves || []).slice(0, maxPlies || 8)) {
+    if (!uci || uci.length < 4) break;
+    const from = { r: 8 - parseInt(uci[1], 10), c: uci.charCodeAt(0) - 97 };
+    const to = { r: 8 - parseInt(uci[3], 10), c: uci.charCodeAt(2) - 97 };
+    const promo = uci[4] ? uci[4].toLowerCase() : null;
+    const chosen = generateLegalMoves(cur, cur.turn).find(m =>
+      m.from.r === from.r && m.from.c === from.c && m.to.r === to.r && m.to.c === to.c &&
+      (m.promotion || null) === promo);
+    if (!chosen) break;
+    const after = cloneState(cur);
+    const applied = cloneMove(chosen);
+    applyMove(after, applied);
+    sans.push(toSAN(cur, applied, after));
+    cur = after;
+    if (gameStatus(cur).over) break;
+  }
+  return sans;
+}
+
+/* ---- Cheese Guide arrow geometry (pure, DOM-free) ----
+   Turns a from->to segment in SVG units (1 square = 100 units) into the
+   shaft path and arrowhead path the UI draws. Replaces the old SVG-marker
+   model, whose head scaled with stroke width and always landed dead-centre
+   on the destination piece. The model here:
+   - the tip stops short of the destination centre, so the head points at
+     the piece without swallowing it;
+   - the head is a computed triangle aligned with the shaft's end tangent,
+     sized from the move length (short one-step moves get a smaller head
+     than a cross-board queen move);
+   - knight moves arc on a quadratic curve, with the tip taken ON the curve
+     and the head aligned to the curve tangent there. */
+function guideArrowGeometry(x1, y1, x2, y2, isKnight) {
+  const dx = x2 - x1, dy = y2 - y1;
+  const len = Math.hypot(dx, dy) || 1;
+  const ux = dx / len, uy = dy / len;
+  const headLen = Math.max(26, Math.min(40, len * 0.32));
+  const headHalf = headLen * 0.46;
+  let shaftD, tipX, tipY, tanX, tanY;
+  // The shaft ends halfway back through the head triangle, so its round
+  // line-cap stays hidden under the head and can never poke past the point.
+  if (isKnight) {
+    const bend = len * 0.30;
+    const cx = (x1 + x2) / 2 - uy * bend;
+    const cy = (y1 + y2) / 2 + ux * bend;
+    const t = 0.85, mt = 1 - t;
+    tipX = mt * mt * x1 + 2 * mt * t * cx + t * t * x2;
+    tipY = mt * mt * y1 + 2 * mt * t * cy + t * t * y2;
+    tanX = 2 * mt * (cx - x1) + 2 * t * (x2 - cx);
+    tanY = 2 * mt * (cy - y1) + 2 * t * (y2 - cy);
+    const tl = Math.hypot(tanX, tanY) || 1;
+    tanX /= tl; tanY /= tl;
+    shaftD = 'M ' + fmt(x1) + ' ' + fmt(y1) + ' Q ' + fmt(cx) + ' ' + fmt(cy) + ' ' + fmt(tipX - tanX * headLen * 0.5) + ' ' + fmt(tipY - tanY * headLen * 0.5);
+  } else {
+    const inset = Math.min(24, len * 0.24);
+    tipX = x2 - ux * inset;
+    tipY = y2 - uy * inset;
+    tanX = ux; tanY = uy;
+    shaftD = 'M ' + fmt(x1) + ' ' + fmt(y1) + ' L ' + fmt(tipX - tanX * headLen * 0.5) + ' ' + fmt(tipY - tanY * headLen * 0.5);
+  }
+  const px = -tanY, py = tanX; // perpendicular to the end tangent
+  const bx = tipX - tanX * headLen, by = tipY - tanY * headLen;
+  const headD = 'M ' + fmt(tipX) + ' ' + fmt(tipY) +
+    ' L ' + fmt(bx + px * headHalf) + ' ' + fmt(by + py * headHalf) +
+    ' L ' + fmt(bx - px * headHalf) + ' ' + fmt(by - py * headHalf) + ' Z';
+  const shaftWidth = len <= 110 ? 13 : 15;
+  return {
+    shaftD, headD,
+    tip: { x: tipX, y: tipY }, tangent: { x: tanX, y: tanY },
+    headLen, shaftWidth, underWidth: shaftWidth + 7
+  };
+  function fmt(n) { return String(Math.round(n * 10) / 10); }
+}
+
+// Iterative deepening with a wall-clock budget: searches depth 2, 3, 4, ...
+// (previous best move first, which also sharpens alpha-beta pruning, and
+// the transposition table makes each re-search cheap) and keeps the result
+// of the last depth that finished within the budget. A depth that runs over
+// time is abandoned mid-search and discarded, never half-applied.
+function findBestMoveWithInfo(inputState, opts) {
   const maxDepth = (opts && opts.maxDepth) || 6;
   const timeLimitMs = (opts && opts.timeLimitMs) || 400;
+  const startDepth = (opts && opts.startDepth) || 2;
+  resetSearchHeuristics();
+  searchNodes = 0;
+  const state = cloneState(inputState); // search mutates in place (make/unmake); keep the game untouched
   const moves = orderMoves(state, generateLegalMoves(state, state.turn));
-  if (moves.length === 0) return null;
-  if (moves.length === 1) return moves[0];
-  const maximizing = state.turn === 'w';
+  if (moves.length === 0) return { move: null, score: evaluate(state), depth: 0, nodes: 0, pv: [] };
+  if (moves.length === 1) {
+    const next = cloneState(state);
+    applyMove(next, cloneMove(moves[0]));
+    return { move: moves[0], score: search(next, 0, -Infinity, Infinity, 1), depth: 0, nodes: searchNodes, pv: [] };
+  }
   let bestMove = moves[0];
+  let bestScore = evaluate(state);
+  let completedDepth = 0;
   let ordered = moves;
   const deadline = Date.now() + timeLimitMs;
   searchDeadline = deadline;
   searchNodeCount = 0;
   try {
-    for (let depth = 3; depth <= maxDepth; depth++) {
-      let bestScore = maximizing ? -Infinity : Infinity;
-      let bestMoves = [];
-      let alpha = -Infinity, beta = Infinity;
-      for (const m of ordered) {
-        const next = cloneState(state);
-        applyMove(next, cloneMove(m));
-        const score = search(next, depth - 1, alpha, beta, 1);
-        if (maximizing ? score > bestScore : score < bestScore) { bestScore = score; bestMoves = [m]; }
-        else if (score === bestScore) bestMoves.push(m);
-        if (maximizing) alpha = Math.max(alpha, score); else beta = Math.min(beta, score);
-      }
-      bestMove = bestMoves[Math.floor(Math.random() * bestMoves.length)];
+    for (let depth = startDepth; depth <= maxDepth; depth++) {
+      const iterStart = Date.now();
+      const root = searchRootMoves(state, depth, ordered);
+      const iterMs = Date.now() - iterStart;
+      bestScore = root.bestScore;
+      bestMove = root.bestMoves[Math.floor(Math.random() * root.bestMoves.length)];
       ordered = [bestMove, ...moves.filter(m => m !== bestMove)];
+      completedDepth = depth;
       if (Math.abs(bestScore) >= MATE_SCORE - 1000) break; // forced mate: deeper search adds nothing
       if (Date.now() >= deadline) break;
+      // Predictive stop: the next depth typically costs ~5x this one. If it
+      // cannot finish inside the budget it would be discarded anyway, so
+      // keep the completed result now instead of freezing until the deadline.
+      if (depth < maxDepth && Date.now() + iterMs * 5 > deadline) break;
     }
   } catch (e) {
     if (e !== SEARCH_TIMEOUT) throw e; // keep bestMove from the last completed depth
   } finally {
     searchDeadline = null;
   }
-  return bestMove;
+  return { move: bestMove, score: bestScore, depth: completedDepth, nodes: searchNodes, pv: extractPV(state, bestMove, 8) };
+}
+
+function findBestMoveIterative(state, opts) {
+  const info = findBestMoveWithInfo(state, opts);
+  return info ? info.move : null;
 }
 
 function perft(state, depth) {
@@ -1130,6 +1822,7 @@ if (typeof document !== 'undefined') {
   const cheeseGuideSvg = document.getElementById('cheese-guide-arrow');
   const cheeseGuidePath = document.getElementById('cheese-guide-path');
   const cheeseGuidePathUnder = document.getElementById('cheese-guide-path-under');
+  const cheeseGuideHead = document.getElementById('cheese-guide-head');
   const cheeseGuideFromCircle = document.getElementById('cheese-guide-from');
   const feedbackToggleEl = document.getElementById('feedback-toggle');
   const feedbackPanelEl = document.getElementById('feedback-panel');
@@ -1194,6 +1887,9 @@ if (typeof document !== 'undefined') {
   let capturedBy = { w: [], b: [] };
   let selected = null;         // { r, c }
   let selectedMoves = [];
+  let dragState = null;        // active pointer drag, see the drag & drop section below
+  let suppressClickAfterDrag = false; // swallow the click that follows a real drag-drop
+  let suppressSlideAnim = false;      // a dragged piece already followed the pointer; don't slide it again
   let lastMove = null;         // { from, to }
   let orientation = 'w';
   let gameOver = false;
@@ -1393,7 +2089,7 @@ if (typeof document !== 'undefined') {
     boardEl.style.gridTemplateColumns = 'repeat(' + cols.length + ', 1fr)';
     boardEl.style.gridTemplateRows = 'repeat(' + rows.length + ', 1fr)';
     boardWrapEl.style.aspectRatio = boardCols + ' / ' + boardRows;
-    const turnKing = findKing(state.board, state.turn);
+    const turnKing = kingPosition(state, state.turn);
     const turnInCheck = isInCheck(state, state.turn);
     // Side to move is checkmated if in check with no legal moves — drives the
     // board shake, the fallen king, and the pulsing square (see style.css).
@@ -1597,6 +2293,7 @@ if (typeof document !== 'undefined') {
     cheeseGuideSvg.classList.add('cheese-guide-hidden');
     cheeseGuidePath.setAttribute('d', '');
     cheeseGuidePathUnder.setAttribute('d', '');
+    if (cheeseGuideHead) cheeseGuideHead.setAttribute('d', '');
   }
 
   function drawCheeseGuideArrow(move) {
@@ -1608,40 +2305,38 @@ if (typeof document !== 'undefined') {
     const x1 = (fx + 0.5) * 100, y1 = (fy + 0.5) * 100;
     const x2 = (tx + 0.5) * 100, y2 = (ty + 0.5) * 100;
     const absDr = Math.abs(move.to.r - move.from.r), absDc = Math.abs(move.to.c - move.from.c);
-    let d;
-    if ((absDr === 2 && absDc === 1) || (absDr === 1 && absDc === 2)) {
-      // Knight-shaped move: curve the arrow like a hop.
-      const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
-      const vx = x2 - x1, vy = y2 - y1;
-      const len = Math.hypot(vx, vy) || 1;
-      const cx = mx - (vy / len) * 55, cy = my + (vx / len) * 55;
-      d = 'M ' + x1 + ' ' + y1 + ' Q ' + cx.toFixed(0) + ' ' + cy.toFixed(0) + ' ' + x2 + ' ' + y2;
-    } else {
-      d = 'M ' + x1 + ' ' + y1 + ' L ' + x2 + ' ' + y2;
-    }
-    cheeseGuidePath.setAttribute('d', d);
-    cheeseGuidePathUnder.setAttribute('d', d);
+    const isKnight = (absDr === 2 && absDc === 1) || (absDr === 1 && absDc === 2);
+    const g = guideArrowGeometry(x1, y1, x2, y2, isKnight);
+    cheeseGuidePathUnder.setAttribute('d', g.shaftD);
+    cheeseGuidePathUnder.setAttribute('stroke-width', g.underWidth);
+    cheeseGuidePath.setAttribute('d', g.shaftD);
+    cheeseGuidePath.setAttribute('stroke-width', g.shaftWidth);
+    if (cheeseGuideHead) cheeseGuideHead.setAttribute('d', g.headD);
     cheeseGuideFromCircle.setAttribute('cx', x1);
     cheeseGuideFromCircle.setAttribute('cy', y1);
+    cheeseGuideFromCircle.setAttribute('r', Math.max(9, g.shaftWidth * 0.8).toFixed(1));
     cheeseGuideSvg.classList.remove('cheese-guide-hidden');
   }
 
-  const cheeseGuideCache = new Map(); // FEN -> cloud eval result (avoid re-asking Stockfish)
+  // FEN -> cloud eval result, or null for a known miss (uncached FENs stay
+  // misses for the session instead of being re-asked every time the
+  // position recurs via undo). Network errors are not cached.
+  const cheeseGuideCache = new Map();
 
-  async function fetchCloudEval(fen, turn) {
+  async function fetchCloudEval(fen, turn, timeoutMs) {
     if (cheeseGuideCache.has(fen)) return cheeseGuideCache.get(fen);
     const params = new URLSearchParams({ fen, multiPv: '1' });
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 10000);
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs || 2500);
     try {
       const resp = await fetch('https://lichess.org/api/cloud-eval?' + params.toString(), {
         signal: ctrl.signal,
         headers: { Accept: 'application/json' }
       });
-      if (!resp.ok) throw new Error('cloud eval HTTP ' + resp.status);
+      if (!resp.ok) { cheeseGuideCache.set(fen, null); return null; }
       const json = await resp.json();
       const pv = json.pvs && json.pvs[0];
-      if (!pv || !pv.moves) throw new Error('cloud eval empty');
+      if (!pv || !pv.moves) { cheeseGuideCache.set(fen, null); return null; }
       let evalText;
       if (typeof pv.mate === 'number') {
         // API scores are White-perspective: convert to side-to-move perspective.
@@ -1652,7 +2347,12 @@ if (typeof document !== 'undefined') {
         const pawns = cp / 100;
         evalText = Math.abs(pawns) < 0.005 ? 'equal' : (cp > 0 ? '+' : '') + pawns.toFixed(2);
       }
-      const result = { uci: pv.moves.split(' ')[0], depth: json.depth, evalText };
+      const result = {
+        uci: pv.moves.split(' ')[0],
+        pv: pv.moves.split(' ').filter(Boolean), // full principal variation, reused for the SAN line
+        depth: json.depth,
+        evalText
+      };
       cheeseGuideCache.set(fen, result);
       return result;
     } finally {
@@ -1679,45 +2379,60 @@ if (typeof document !== 'undefined') {
       return;
     }
     const stateRef = state;
-    statusEl.textContent = '💡 Stockfish thinking…';
+    statusEl.textContent = '💡 Cheese Guide thinking…';
     setTimeout(async () => {
       if (token !== cheeseGuideToken || state !== stateRef || !cheeseGuideOn) return;
-      let move = null;
-      let label = 'Stockfish';
-      let evalText = '';
-      const fen = boardToFEN(state);
-      if (fen) {
-        try {
-          const res = await fetchCloudEval(fen, state.turn);
-          if (token !== cheeseGuideToken || state !== stateRef || !cheeseGuideOn) return;
-          move = matchUciMove(res.uci);
-          if (move) evalText = res.evalText + ', depth ' + res.depth;
-        } catch (e) { /* uncached position / offline: local engine below */ }
-      }
-      if (token !== cheeseGuideToken || state !== stateRef || !cheeseGuideOn) return;
-      if (!move) {
-        label = 'Cheese Guide (offline engine)';
-        const plan = cheeseGuidePlan(state);
-        move = plan.timeLimitMs ? findBestMoveIterative(state, plan) : findBestMove(state, 3);
-        if (!move || token !== cheeseGuideToken || state !== stateRef) return;
-      }
-      const after = cloneState(state);
-      const applied = cloneMove(move);
-      applyMove(after, applied);
-      const san = toSAN(state, applied, after);
-      if (label !== 'Stockfish') {
-        const score = evaluate(after); // White-perspective centipawns
-        const sideScore = state.turn === 'w' ? score : -score;
-        if (gameStatus(after).winner === state.turn) evalText = '# mate';
-        else if (Math.abs(score) >= 99000) evalText = sideScore > 0 ? '# mate' : 'equal';
-        else {
-          const pawns = sideScore / 100;
-          evalText = Math.abs(pawns) < 0.05 ? 'equal' : (pawns > 0 ? '+' : '') + pawns.toFixed(1);
+      // 1) Local engine first: it always answers (fairy/mod positions
+      //    included), with the search score and the principal variation —
+      //    not a one-ply static eval of the position after the move. The
+      //    old order waited up to 10s on a single cloud request before
+      //    falling back to a flat depth-3 search.
+      const show = (move, label, evalText, pvSans) => {
+        let line = pvSans && pvSans.length ? pvSans.join(' ') : '';
+        if (!line) {
+          const after = cloneState(state);
+          const applied = cloneMove(move);
+          applyMove(after, applied);
+          line = toSAN(state, applied, after);
+        }
+        drawCheeseGuideArrow(move);
+        statusEl.textContent = '💡 ' + label + ': ' + line + ' (' + evalText + ')' +
+          (isInCheck(state, state.turn) ? ' — your king is in check!' : '');
+      };
+      // 0) Already-cached cloud result for this exact FEN: show it instantly
+      //    (it is far deeper than the local search) instead of thinking first.
+      const cachedFen = boardToFEN(state);
+      if (cachedFen && cheeseGuideCache.has(cachedFen)) {
+        const cached = cheeseGuideCache.get(cachedFen);
+        if (cached && typeof cached.depth === 'number' && cached.depth >= 12) {
+          const cloudMove = matchUciMove(cached.uci);
+          if (cloudMove) {
+            show(cloudMove, 'Stockfish', cached.evalText + ', depth ' + cached.depth, uciLineToSAN(state, cached.pv, 8));
+            return;
+          }
         }
       }
-      drawCheeseGuideArrow(move);
-      statusEl.textContent = '💡 ' + label + ': ' + san + ' (' + evalText + ')' +
-        (isInCheck(state, state.turn) ? ' — your king is in check!' : '');
+      let info = null;
+      try {
+        info = findBestMoveWithInfo(state, cheeseGuidePlan(state));
+      } catch (e) { /* keep the status text; no arrow this turn */ }
+      if (!info || !info.move || token !== cheeseGuideToken || state !== stateRef || !cheeseGuideOn) return;
+      const localEval = formatGuideScore(info.score, state.turn) +
+        (info.depth > 0 ? ', depth ' + info.depth : '');
+      show(info.move, 'Cheese Guide', localEval, info.pv || []);
+      // 2) Cloud upgrade (standard positions only): if Lichess has this FEN
+      //    cached, its deep Stockfish line replaces the local arrow. A miss
+      //    or an offline timeout now costs 2.5s in the BACKGROUND with the
+      //    local answer already on screen, instead of blocking it.
+      const fen = boardToFEN(state);
+      if (!fen) return;
+      let res = null;
+      try { res = await fetchCloudEval(fen, state.turn, 2500); } catch (e) { return; }
+      if (!res || token !== cheeseGuideToken || state !== stateRef || !cheeseGuideOn) return;
+      if (typeof res.depth === 'number' && info.depth > 0 && res.depth < info.depth) return; // local search was deeper
+      const cloudMove = matchUciMove(res.uci);
+      if (!cloudMove) return;
+      show(cloudMove, 'Stockfish', res.evalText + ', depth ' + res.depth, uciLineToSAN(state, res.pv, 8));
     }, 30);
   }
 
@@ -1850,6 +2565,7 @@ if (typeof document !== 'undefined') {
    * — with a bigger burst still when a captured miner explodes.
    */
   function animateExecutedMove(mv) {
+    if (suppressSlideAnim) { suppressSlideAnim = false; return; } // dragged moves land where the pointer let go
     if (!boardEl.animate || typeof boardEl.animate !== 'function') return;
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
 
@@ -2274,6 +2990,163 @@ if (typeof document !== 'undefined') {
     render();
   }
 
+  /* ---- Drag & drop pieces (mouse + touch, one Pointer Events code path) ----
+     Press-and-drag a piece onto a highlighted square to move it; click/tap
+     behaviour is unchanged: a press that barely moves falls through to the
+     normal click handler (select / deselect / click destination), while a
+     real drag that crosses the movement threshold takes over, shows a
+     floating ghost of the piece under the pointer, highlights the square
+     under the pointer (green = legal, red = not), and on release either
+     executes the move, opens promotion, or keeps the piece selected.
+     The click that inevitably follows a pointer release is swallowed for
+     real drags so it cannot re-trigger selection toggling. */
+  function boardSquareEl(r, c) {
+    return boardEl.querySelector('.square[data-r="' + r + '"][data-c="' + c + '"]');
+  }
+
+  function squareFromClient(x, y) {
+    const el = document.elementFromPoint(x, y);
+    const sq = el && el.closest ? el.closest('.square') : null;
+    if (sq && sq.dataset.r !== undefined) {
+      const r = parseInt(sq.dataset.r, 10), c = parseInt(sq.dataset.c, 10);
+      if (!isNaN(r) && !isNaN(c)) return { r, c, el: sq };
+    }
+    const rect = boardEl.getBoundingClientRect();
+    if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) return null;
+    const rows = state.board.length, cols = state.board[0].length;
+    const dc = Math.floor((x - rect.left) / rect.width * cols);
+    const dr = Math.floor((y - rect.top) / rect.height * rows);
+    const r = orientation === 'w' ? dr : rows - 1 - dr;
+    const c = orientation === 'w' ? dc : cols - 1 - dc;
+    return { r, c, el: boardSquareEl(r, c) };
+  }
+
+  function canDragFrom(r, c) {
+    if (modMode || gameOver || pendingPromo || moveAnimating) return false;
+    if (r < 0 || c < 0 || r >= state.board.length || c >= state.board[0].length) return false;
+    if (modeEl.value === 'online' && (!onlineConnected || !onlineColor || state.turn !== onlineColor)) return false;
+    if (isBotVsBot()) return false; // spectator mode
+    if (isAiMode() && state.turn !== humanColor()) return false;
+    const p = state.board[r][c];
+    return !!(p && p.color === state.turn);
+  }
+
+  function onBoardPointerDown(e) {
+    suppressClickAfterDrag = false; // a fresh press supersedes any stale swallow flag
+    if (dragState) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const sq = e.target && e.target.closest ? e.target.closest('.square') : null;
+    if (!sq) return;
+    const r = parseInt(sq.dataset.r, 10), c = parseInt(sq.dataset.c, 10);
+    if (!canDragFrom(r, c)) return;
+    dragState = {
+      pointerId: e.pointerId, fromR: r, fromC: c,
+      startX: e.clientX, startY: e.clientY,
+      active: false, cancelled: false, moves: [],
+      ghost: null, ghostW: 0, ghostH: 0, overEl: null
+    };
+  }
+
+  function activateDrag(ds) {
+    ds.active = true;
+    const piece = state.board[ds.fromR][ds.fromC];
+    selected = { r: ds.fromR, c: ds.fromC };
+    ds.moves = selectedMoves = generateLegalMoves(state, state.turn)
+      .filter(m => m.from.r === ds.fromR && m.from.c === ds.fromC);
+    if (!selectedMoves.length) selected = null;
+    if (piece && piece.type === 'j') {
+      const oppLast = state.lastMoveByColor && state.lastMoveByColor[opponent(piece.color)];
+      const names = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king', m: 'miner', c: 'cheese', t: 'cat', s: 'soldier' };
+      statusEl.textContent = !oppLast
+        ? 'Jester: no opponent move to trace yet — it stays put until the opponent moves.'
+        : 'Jester tracing the opponent\'s last move (' + (names[oppLast.effectiveType] || oppLast.effectiveType) + ')' +
+          (selectedMoves.length ? ' — dots show its moves.' : ' — no legal moves from here.');
+    }
+    render();
+    const fromSq = boardSquareEl(ds.fromR, ds.fromC);
+    const src = fromSq && fromSq.querySelector('.piece');
+    const rect = boardEl.getBoundingClientRect();
+    const w = rect.width / state.board[0].length, h = rect.height / state.board.length;
+    const ghost = document.createElement('div');
+    ghost.className = 'drag-ghost';
+    ghost.style.width = w + 'px';
+    ghost.style.height = h + 'px';
+    ghost.style.fontSize = (fromSq && getComputedStyle(fromSq).fontSize) || '';
+    if (src) ghost.appendChild(src.cloneNode(true));
+    document.body.appendChild(ghost);
+    ds.ghost = ghost; ds.ghostW = w; ds.ghostH = h;
+    if (fromSq) fromSq.classList.add('drag-source');
+    boardWrapEl.classList.add('drag-active');
+  }
+
+  function updateDragHover(ds, x, y) {
+    const hit = squareFromClient(x, y);
+    const el = hit ? hit.el : null;
+    if (ds.overEl && ds.overEl !== el) ds.overEl.classList.remove('drag-over', 'drag-invalid');
+    ds.overEl = el;
+    if (el && !(hit.r === ds.fromR && hit.c === ds.fromC)) {
+      if (ds.moves.some(m => m.to.r === hit.r && m.to.c === hit.c)) el.classList.add('drag-over');
+      else el.classList.add('drag-invalid');
+    }
+  }
+
+  function onDragPointerMove(e) {
+    const ds = dragState;
+    if (!ds || e.pointerId !== ds.pointerId || ds.cancelled) return;
+    if (!ds.active) {
+      if (Math.hypot(e.clientX - ds.startX, e.clientY - ds.startY) < 7) return;
+      activateDrag(ds);
+    }
+    if (ds.ghost) {
+      ds.ghost.style.transform = 'translate(' + (e.clientX - ds.ghostW / 2) + 'px,' + (e.clientY - ds.ghostH / 2) + 'px) scale(1.08)';
+    }
+    updateDragHover(ds, e.clientX, e.clientY);
+  }
+
+  function cleanupDragVisuals(ds) {
+    if (ds.ghost) { ds.ghost.remove(); ds.ghost = null; }
+    if (ds.overEl) { ds.overEl.classList.remove('drag-over', 'drag-invalid'); ds.overEl = null; }
+    const src = boardSquareEl(ds.fromR, ds.fromC);
+    if (src) src.classList.remove('drag-source');
+    boardWrapEl.classList.remove('drag-active');
+  }
+
+  function endDrag(e, cancelled) {
+    const ds = dragState;
+    if (!ds) return;
+    if (e && e.pointerId !== undefined && e.pointerId !== ds.pointerId) return;
+    dragState = null;
+    cleanupDragVisuals(ds);
+    if (!ds.active) return; // barely moved: the normal click flow owns this press
+    suppressClickAfterDrag = true;
+    if (cancelled || ds.cancelled) return;
+    const hit = squareFromClient(e.clientX, e.clientY);
+    if (!hit || (hit.r === ds.fromR && hit.c === ds.fromC)) return; // dropped back home / off board: stay selected
+    const candidates = ds.moves.filter(m => m.to.r === hit.r && m.to.c === hit.c);
+    if (!candidates.length) return; // illegal square: piece stays selected, dots remain
+    if (candidates[0].promotion) {
+      suppressSlideAnim = true; // consumed by the executeMove after the modal choice
+      pendingPromo = { from: { r: ds.fromR, c: ds.fromC }, to: { r: hit.r, c: hit.c }, color: state.turn };
+      showPromoChoices(state.turn);
+      return;
+    }
+    suppressSlideAnim = true;
+    executeMove(candidates[0]);
+  }
+
+  function cancelActiveDrag() {
+    const ds = dragState;
+    if (!ds || !ds.active || ds.cancelled) return;
+    ds.cancelled = true; // visuals go now; the eventual pointerup just swallows its click
+    cleanupDragVisuals(ds);
+  }
+
+  function abortDrag() {
+    if (dragState) { cleanupDragVisuals(dragState); dragState = null; }
+    suppressSlideAnim = false;
+    suppressClickAfterDrag = false;
+  }
+
   function showPromoChoices(color) {
     promoChoices.innerHTML = '';
     for (const type of ['q', 'r', 'b', 'n']) {
@@ -2424,6 +3297,7 @@ if (typeof document !== 'undefined') {
       }
       if (expandBoardAt(state, r, c)) playSound('move');
     }
+    refreshPieceTrackers(state); // a jester/king square may have been removed
     render();
     updateModMsg();
   }
@@ -2444,6 +3318,7 @@ if (typeof document !== 'undefined') {
       state.board[r][c] = { type: modTool.type, color: modTool.color };
       playSound('move');
     }
+    refreshPieceTrackers(state);
     render();
     updateModMsg();
   }
@@ -2587,6 +3462,7 @@ if (typeof document !== 'undefined') {
     aiToken++;
     if (modeEl.value !== 'online' && onlineSock) teardownOnlineSocket();
     cancelMoveAnimation();
+    abortDrag();
     stopCheckmateAnimation();
     modSnapshot = null;
     exitModMode();
@@ -2665,6 +3541,22 @@ if (typeof document !== 'undefined') {
     onSquareClick(parseInt(sq.dataset.r, 10), parseInt(sq.dataset.c, 10));
   });
 
+  // Drag & drop wiring. The capture-phase click swallow must be registered
+  // on boardEl so it intercepts the post-drag click before the handler above.
+  boardEl.addEventListener('click', (e) => {
+    if (suppressClickAfterDrag) {
+      suppressClickAfterDrag = false;
+      e.stopPropagation();
+      e.preventDefault();
+    }
+  }, true);
+  boardEl.addEventListener('pointerdown', onBoardPointerDown);
+  window.addEventListener('pointermove', onDragPointerMove);
+  window.addEventListener('pointerup', (e) => endDrag(e, false));
+  window.addEventListener('pointercancel', (e) => endDrag(e, true));
+  window.addEventListener('blur', cancelActiveDrag);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') cancelActiveDrag(); });
+
   document.getElementById('new-game').addEventListener('click', newGame);
   modToggleEl.addEventListener('click', toggleModMode);
   cheeseGuideBtn.addEventListener('click', () => {
@@ -2709,6 +3601,7 @@ if (typeof document !== 'undefined') {
     if (modActiveTool === 'block') { applyBlockTool(r, c); return; }
     if (r < 0 || c < 0 || r >= state.board.length || c >= state.board[0].length) return;
     if (state.board[r][c]) { playSound('capture'); state.board[r][c] = null; }
+    refreshPieceTrackers(state);
     render();
     updateModMsg();
   });
@@ -2915,7 +3808,8 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     createInitialState, cloneState, cloneMove, generateLegalMoves,
     generatePseudoMoves, applyMove, isInCheck, isSquareAttacked,
-    gameStatus, toSAN, findBestMove, findBestMoveIterative, isEndgamePosition,
+    gameStatus, toSAN, findBestMove, findBestMoveIterative, findBestMoveWithInfo,
+    formatGuideScore, uciLineToSAN, guideArrowGeometry, makeMove, unmakeMove, generateLegalMovesInPlace, isEndgamePosition,
     cheeseGuidePlan, evaluate, perft, squareName, boardToFEN
   };
 }
