@@ -1799,7 +1799,6 @@ if (typeof document !== 'undefined') {
   const modTurnEl = document.getElementById('mod-turn');
   const modMsgEl = document.getElementById('mod-msg');
   const modContinueEl = document.getElementById('mod-continue');
-  const boardThemeBtn = document.getElementById('board-theme');
   const newGameBtn = document.getElementById('new-game');
   const undoBtn = document.getElementById('undo');
   const playerColorFieldEl = document.getElementById('player-color-field');
@@ -1812,11 +1811,8 @@ if (typeof document !== 'undefined') {
   const botSpeedEl = document.getElementById('bot-speed');
   const onlinePanelEl = document.getElementById('online-panel');
   const onlineStatusEl = document.getElementById('online-status');
-  const onlineRoomLineEl = document.getElementById('online-room-line');
-  const onlineRoomEl = document.getElementById('online-room');
-  const onlineCodeEl = document.getElementById('online-code');
-  const onlineCreateBtn = document.getElementById('online-create');
-  const onlineJoinBtn = document.getElementById('online-join');
+  const onlinePlayBtn = document.getElementById('online-play');
+  const onlineCancelBtn = document.getElementById('online-cancel');
   const onlineLeaveBtn = document.getElementById('online-leave');
   const cheeseGuideBtn = document.getElementById('cheese-guide-toggle');
   const cheeseGuideSvg = document.getElementById('cheese-guide-arrow');
@@ -1837,8 +1833,49 @@ if (typeof document !== 'undefined') {
   const feedbackListEl = document.getElementById('feedback-list');
   const feedbackNoteEl = document.getElementById('feedback-note');
   const colorModeToggleEl = document.getElementById('color-mode-toggle');
+  const settingsToggleEl = document.getElementById('settings-toggle');
+  const settingsPanelEl = document.getElementById('settings-panel');
+  const settingCheeseGuideEl = document.getElementById('setting-cheese-guide');
+  const settingCoordinatesEl = document.getElementById('setting-coordinates');
+  const settingAnimationsEl = document.getElementById('setting-animations');
+  const settingPremoveEl = document.getElementById('setting-premove');
+  const settingBackgroundEl = document.getElementById('setting-background');
+  const settingBoardThemeEl = document.getElementById('setting-board-theme');
+  const settingPieceSizeEl = document.getElementById('setting-piece-size');
+  const settingsResetBtn = document.getElementById('settings-reset');
+  const settingsMsgEl = document.getElementById('settings-msg');
+  const settingsCloseBtn = document.getElementById('settings-close');
+  const settingsDoneBtn = document.getElementById('settings-done');
+  const reviewToggleBtn = document.getElementById('review-toggle');
+  const reviewPanelEl = document.getElementById('review-panel');
+  const reviewSummaryEl = document.getElementById('review-summary');
+  const reviewProgressEl = document.getElementById('review-progress');
+  const reviewListEl = document.getElementById('review-list');
+  const reviewCloseBtn = document.getElementById('review-close');
+  const reviewEvalWhiteEl = document.getElementById('review-eval-white');
+  const reviewEvalWhiteLabelEl = document.getElementById('review-eval-white-label');
+  const reviewEvalBlackLabelEl = document.getElementById('review-eval-black-label');
+  const reviewEvalScoreEl = document.getElementById('review-eval-score');
+  const reviewExplainEl = document.getElementById('review-explain');
+  const reviewFirstBtn = document.getElementById('review-first');
+  const reviewPrevBtn = document.getElementById('review-prev');
+  const reviewNextBtn = document.getElementById('review-next');
+  const reviewLastBtn = document.getElementById('review-last');
 
-  // Board color themes, cycled by the Board button (choice persisted).
+  // Persisted preferences (Settings panel; same localStorage pattern as the
+  // board theme / background / Cheese Guide choices further below).
+  function loadSetting(key, fallback) {
+    try {
+      const v = localStorage.getItem(key);
+      return v === null ? fallback : v;
+    } catch (e) { return fallback; }
+  }
+  function saveSetting(key, value) {
+    try { localStorage.setItem(key, value); } catch (e) { /* ignore */ }
+  }
+  soundEl.checked = loadSetting('cheesy-sound', '1') !== '0';
+
+  // Board color themes, chosen in Settings (choice persisted).
   const BOARD_THEMES = [
     { id: 'normal', label: 'Normal' },
     { id: 'bw', label: 'Black & White' },
@@ -1855,8 +1892,7 @@ if (typeof document !== 'undefined') {
   function applyBoardTheme() {
     const theme = BOARD_THEMES[boardThemeIdx];
     document.body.dataset.boardTheme = theme.id;
-    boardThemeBtn.textContent = '🎨 Board: ' + theme.label;
-    boardThemeBtn.title = 'Board colors: ' + theme.label + ' — click to cycle (Normal → Black & White → Yellow Light → Cyan / White / Blue)';
+    if (settingBoardThemeEl) settingBoardThemeEl.value = theme.id; // Settings select is the board-color control
     try { localStorage.setItem('cheesy-board-theme', theme.id); } catch (e) { /* ignore */ }
   }
   applyBoardTheme();
@@ -1874,6 +1910,7 @@ if (typeof document !== 'undefined') {
     colorModeToggleEl.textContent = light ? '☀️ Light' : '🌙 Dark';
     colorModeToggleEl.setAttribute('aria-pressed', light ? 'true' : 'false');
     colorModeToggleEl.title = 'Background: ' + (light ? 'Light' : 'Dark') + ' — click to switch to ' + (light ? 'Dark' : 'Light');
+    if (settingBackgroundEl) settingBackgroundEl.value = colorMode; // keep Settings in sync
     try { localStorage.setItem('cheesy-color-mode', colorMode); } catch (e) { /* ignore */ }
   }
   colorModeToggleEl.addEventListener('click', () => {
@@ -1910,14 +1947,55 @@ if (typeof document !== 'undefined') {
     '2200': { depth: 3, chance: 0, window: 0 }
   };
   let onlineSock = null;
-  let onlineColor = null;      // 'w' (host) or 'b' (guest) once a room starts
-  let onlineRoom = null;
-  let onlineConnected = false; // true only while a 2-player room is live
+  let onlineColor = null;      // 'w' or 'b' once a match is found
+  let onlineQueueing = false;  // true while searching for an opponent
+  let onlineConnected = false; // true only while a matched game is live
   let receivingRemote = false; // suppresses re-broadcasting a received move
   let pendingOnlineAction = null;
   let cheeseGuideOn = false;
   try { cheeseGuideOn = (localStorage.getItem('cheesy-cheese-guide') || localStorage.getItem('cheesy-guide')) === '1'; } catch (e) { /* ignore */ }
   let cheeseGuideToken = 0; // invalidates stale async Stockfish requests
+  // Settings-panel preferences (persisted; defaults match the pre-Settings UI)
+  let pieceSize = loadSetting('cheesy-piece-size', 'normal');
+  if (pieceSize !== 'small' && pieceSize !== 'normal' && pieceSize !== 'large') pieceSize = 'normal';
+  let showCoordinates = loadSetting('cheesy-coordinates', '1') !== '0';
+  let moveAnimationsOn = loadSetting('cheesy-animations', '1') !== '0';
+  let premovesOn = loadSetting('cheesy-premove', '1') !== '0'; // Settings: Allow premoves (default on)
+  let premove = null;              // queued move { from, to, promotion, color } for the local player
+  // Post-game review state (preview swaps the live game out temporarily)
+  let reviewing = false;
+  let reviewLive = null;           // { state, lastMove, capturedBy, selected, selectedMoves, gameOver }
+  let reviewPositions = [];
+  let reviewCaptured = [];
+  let reviewLastMoves = [];
+  let reviewEntries = null;        // classified moves for the current game, or null if not computed
+  let reviewToken = 0;             // invalidates stale async review runs
+  let reviewCursor = -1;           // index into reviewEntries, or -1 for the final/live position
+  let reviewHighlight = null;      // engine-best move of the previewed ply { from, to, san }
+  let selectedWasPremove = false;  // current selection was made during the opponent's turn
+
+  function applyPieceSize() {
+    document.body.dataset.pieceSize = pieceSize;
+    settingPieceSizeEl.value = pieceSize;
+    saveSetting('cheesy-piece-size', pieceSize);
+  }
+  function applyCoordinates() {
+    document.body.dataset.coordinates = showCoordinates ? 'on' : 'off';
+    settingCoordinatesEl.checked = showCoordinates;
+    saveSetting('cheesy-coordinates', showCoordinates ? '1' : '0');
+  }
+  function applyMoveAnimations() {
+    settingAnimationsEl.checked = moveAnimationsOn;
+    saveSetting('cheesy-animations', moveAnimationsOn ? '1' : '0');
+  }
+  function applyPremoves() {
+    settingPremoveEl.checked = premovesOn;
+    saveSetting('cheesy-premove', premovesOn ? '1' : '0');
+  }
+  applyPieceSize();
+  applyCoordinates();
+  applyMoveAnimations();
+  applyPremoves();
   let modTool = { kind: 'place', type: 'q', color: 'w' };
   let modActiveTool = 'piece'; // 'piece' (palette) or 'block' (add/remove squares)
   let modSnapshot = null;      // pre-edit { state, lastMove, capturedBy } for Cancel/Undo
@@ -2096,6 +2174,11 @@ if (typeof document !== 'undefined') {
     const mateLoser = (!modMode && turnInCheck && generateLegalMoves(state, state.turn).length === 0)
       ? state.turn : null;
     boardWrapEl.classList.toggle('is-checkmate', !!mateLoser);
+    // Drawn game (stalemate / fifty-move / threefold / insufficient material):
+    // both kings bow and the board glows softly (see style.css).
+    const endState = !modMode && !mateLoser ? gameStatus(state) : null;
+    const drawn = !!(endState && endState.over && endState.reason !== 'checkmate');
+    boardWrapEl.classList.toggle('is-draw', drawn);
     boardWrapEl.classList.toggle('mod-active', modMode);
     boardWrapEl.classList.toggle('block-active', showFringe);
 
@@ -2130,6 +2213,17 @@ if (typeof document !== 'undefined') {
           sq.classList.add('last-move');
         }
         if (selected && selected.r === r && selected.c === c) sq.classList.add('selected');
+        if (premove) {
+          if (premove.from.r === r && premove.from.c === c) sq.classList.add('premove-from');
+          if (premove.to.r === r && premove.to.c === c) sq.classList.add('premove-to');
+        }
+        if (reviewing && reviewHighlight) {
+          if (reviewHighlight.from.r === r && reviewHighlight.from.c === c) sq.classList.add('review-best-from');
+          if (reviewHighlight.to.r === r && reviewHighlight.to.c === c) {
+            sq.classList.add('review-best-to');
+            if (reviewHighlight.san) sq.title = 'Engine best: ' + reviewHighlight.san;
+          }
+        }
         if (turnInCheck && turnKing && turnKing.r === r && turnKing.c === c) {
           sq.classList.add('in-check');
         }
@@ -2149,15 +2243,19 @@ if (typeof document !== 'undefined') {
           span.innerHTML = pieceIconHTML(piece.type, piece.color);
           if (mateLoser && piece.type === 'k' && piece.color === mateLoser) {
             span.classList.add('king-fall');
+          } else if (drawn && moveAnimationsOn && piece.type === 'k') {
+            span.classList.add('king-bow');
           } else if (mateLoser && lastMove && lastMove.to.r === r && lastMove.to.c === c) {
             span.classList.add('mate-piece');
           }
           sq.appendChild(span);
           const selectable = isBotVsBot()
             ? false // spectators watch; neither side is theirs to move
-            : isAiMode()
-              ? (piece.color === humanColor() && state.turn === humanColor() && !gameOver)
-              : (piece.color === state.turn && !gameOver);
+            : premoveActiveTurn()
+              ? (piece.color === localHumanColor() && !gameOver) // own pieces during a premove turn
+              : isAiMode()
+                ? (piece.color === humanColor() && state.turn === humanColor() && !gameOver)
+                : (piece.color === state.turn && !gameOver);
           if (selectable) sq.classList.add('own');
         }
 
@@ -2276,6 +2374,7 @@ if (typeof document !== 'undefined') {
     confettiLayer.innerHTML = '';
     if (confettiTimer) { clearTimeout(confettiTimer); confettiTimer = null; }
     boardWrapEl.classList.remove('is-checkmate');
+    boardWrapEl.classList.remove('is-draw');
   }
 
   /* ---------- Cheese Guide (best-move arrow) ---------- */
@@ -2284,6 +2383,15 @@ if (typeof document !== 'undefined') {
     cheeseGuideBtn.textContent = cheeseGuideOn ? '💡 Cheese Guide: On' : '💡 Cheese Guide: Off';
     cheeseGuideBtn.setAttribute('aria-pressed', String(cheeseGuideOn));
     cheeseGuideBtn.classList.toggle('primary', cheeseGuideOn);
+    if (settingCheeseGuideEl) settingCheeseGuideEl.checked = cheeseGuideOn; // keep Settings in sync
+  }
+
+  function setCheeseGuide(on) {
+    cheeseGuideOn = on;
+    saveSetting('cheesy-cheese-guide', on ? '1' : '0');
+    updateCheeseGuideButton();
+    if (on) refreshCheeseGuide();
+    else { cheeseGuideToken++; clearCheeseGuideArrow(); restoreStatusText(); }
   }
 
   function clearCheeseGuideArrow() {
@@ -2452,8 +2560,8 @@ if (typeof document !== 'undefined') {
 
   function updateStatus(soundKind) {
     const status = gameStatus(state);
-    statusEl.classList.remove('check', 'over', 'checkmate');
-    resultEl.classList.remove('checkmate-result');
+    statusEl.classList.remove('check', 'over', 'checkmate', 'draw');
+    resultEl.classList.remove('checkmate-result', 'draw-result');
 
     if (status.over) {
       gameOver = true;
@@ -2476,18 +2584,27 @@ if (typeof document !== 'undefined') {
         result = '🤝 Stalemate: the side to move has no legal moves but is not in check. Draw.';
         checkmateOverlay.hidden = true;
         mateAnimPlayed = false;
+        if (moveAnimationsOn) {
+          statusEl.classList.add('draw');
+          resultEl.classList.add('draw-result');
+        }
         playSound('end');
       } else {
         text = 'Draw — ' + status.reason;
         result = '🤝 Draw by ' + status.reason + '.';
         checkmateOverlay.hidden = true;
         mateAnimPlayed = false;
+        if (moveAnimationsOn) {
+          statusEl.classList.add('draw');
+          resultEl.classList.add('draw-result');
+        }
         playSound('end');
       }
       statusEl.textContent = text;
       statusEl.classList.add('over');
       resultEl.textContent = result;
       resultEl.hidden = false;
+      reviewToggleBtn.hidden = history.length === 0;
     } else {
       gameOver = false;
       const side = state.turn === 'w' ? 'White' : 'Black';
@@ -2503,6 +2620,7 @@ if (typeof document !== 'undefined') {
       }
       statusEl.textContent = text;
       resultEl.hidden = true;
+      reviewToggleBtn.hidden = true;
       checkmateOverlay.hidden = true;
       mateAnimPlayed = false;
       if (soundKind) playSound(soundKind);
@@ -2554,6 +2672,7 @@ if (typeof document !== 'undefined') {
       }));
     }
     maybeAiMove();
+    tryExecutePremove();
   }
 
   /**
@@ -2566,6 +2685,7 @@ if (typeof document !== 'undefined') {
    */
   function animateExecutedMove(mv) {
     if (suppressSlideAnim) { suppressSlideAnim = false; return; } // dragged moves land where the pointer let go
+    if (!moveAnimationsOn) return; // Settings: piece movement animation off
     if (!boardEl.animate || typeof boardEl.animate !== 'function') return;
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
 
@@ -2641,7 +2761,7 @@ if (typeof document !== 'undefined') {
     const knightShaped = (absDr === 2 && absDc === 1) || (absDr === 1 && absDc === 2);
     slidePiece(mv.from, mv.to,
       mv.promotion ? pieceIconHTML('p', mv.piece.color) : null,
-      knightShaped, // knights — and jesters tracing a knight step — hop
+      knightShaped || mv.isEnPassant, // knights (and jesters tracing a knight step) hop; en passant pawns leap beside the victim
       !!mv.capturedPiece); // capturing pieces land with a punch
     let finishAt = duration;
 
@@ -2697,7 +2817,14 @@ if (typeof document !== 'undefined') {
         // impact, then is launched in an arc (up, then falling away) spinning
         // in the direction of travel. A captured miner instead bursts in
         // place when it explodes.
-        const ghostFrames = exploded
+        const ghostFrames = mv.isEnPassant && !exploded
+          ? [ // en passant victim: flips over sideways beside the capturing pawn
+              { opacity: 1, transform: 'translate(0px,0px) rotateX(0deg) scale(1)', offset: 0 },
+              { opacity: 1, transform: 'translate(2px,0px) rotateX(18deg) scale(1.02)', offset: Math.max(0, landFrac - 0.05) },
+              { opacity: 1, transform: 'translate(0px,-3px) rotateX(75deg) scale(0.92)', offset: landFrac },
+              { opacity: 0, transform: 'translate(' + (flyX * 0.45) + 'px,' + (flyY * 0.45 - capRect.width * 0.35) + 'px) rotateX(180deg) scale(0.45)', offset: 1 }
+            ]
+          : exploded
           ? [
               { opacity: 1, transform: 'translate(0px,0px) scale(1) rotate(0deg)', offset: 0 },
               { opacity: 1, transform: 'translate(2px,0px) scale(1) rotate(2deg)', offset: Math.max(0, landFrac - 0.05) },
@@ -2806,7 +2933,7 @@ if (typeof document !== 'undefined') {
     moveAnimating = false;
   }
 
-  /* ---------- Online multiplayer (WebSocket rooms via server.js) ---------- */
+  /* ---------- Online multiplayer (automatic matchmaking via server.js) ---------- */
 
   function setOnlineStatus(msg, isError) {
     onlineStatusEl.textContent = msg;
@@ -2814,13 +2941,12 @@ if (typeof document !== 'undefined') {
   }
 
   function updateOnlineButtons() {
-    const inRoom = !!onlineRoom;
-    onlineCreateBtn.disabled = inRoom;
-    onlineJoinBtn.disabled = inRoom;
-    onlineCodeEl.disabled = inRoom;
-    onlineLeaveBtn.hidden = !inRoom;
-    onlineRoomLineEl.hidden = !inRoom;
-    if (onlineRoom) onlineRoomEl.textContent = onlineRoom;
+    // Exactly one action is offered at a time: Play Online while idle,
+    // Cancel while searching, Leave Game while matched.
+    onlinePlayBtn.hidden = onlineQueueing || onlineConnected;
+    onlinePlayBtn.disabled = onlineQueueing || onlineConnected;
+    onlineCancelBtn.hidden = !onlineQueueing;
+    onlineLeaveBtn.hidden = !onlineConnected;
   }
 
   function onlineWsUrl() {
@@ -2835,11 +2961,16 @@ if (typeof document !== 'undefined') {
     const sock = onlineSock;
     onlineSock = null;
     onlineColor = null;
-    onlineRoom = null;
+    onlineQueueing = false;
     onlineConnected = false;
     receivingRemote = false;
     pendingOnlineAction = null;
-    if (sock) { try { sock.close(); } catch (e) { /* ignore */ } }
+    if (sock) {
+      // Silence handlers first so this intentional close does not fire
+      // the "connection lost" path in onclose.
+      sock.onopen = sock.onmessage = sock.onerror = sock.onclose = null;
+      try { sock.close(); } catch (e) { /* ignore */ }
+    }
     updateOnlineButtons();
   }
 
@@ -2850,49 +2981,97 @@ if (typeof document !== 'undefined') {
     }
     pendingOnlineAction = action;
     if (onlineSock && onlineSock.readyState === 0) return; // already connecting
+    let sock;
     try {
-      onlineSock = new WebSocket(onlineWsUrl());
+      sock = new WebSocket(onlineWsUrl());
     } catch (e) {
+      onlineQueueing = false;
+      updateOnlineButtons();
       setOnlineStatus('Could not create a connection. Run "node server.js" and open the address it prints.', true);
       return;
     }
-    onlineSock.onopen = () => {
-      setOnlineStatus('Connected to the multiplayer server.');
+    onlineSock = sock;
+    sock.onopen = () => {
+      if (sock !== onlineSock) return; // stale socket, superseded meanwhile
       if (pendingOnlineAction) {
-        onlineSock.send(JSON.stringify(pendingOnlineAction));
+        const queuedAction = pendingOnlineAction;
         pendingOnlineAction = null;
+        sock.send(JSON.stringify(queuedAction));
+        if (queuedAction.type === 'find-match') {
+          onlineQueueing = true;
+          setOnlineStatus('Searching for opponent...');
+          statusEl.textContent = 'Searching for opponent...';
+          updateOnlineButtons();
+        }
       }
     };
-    onlineSock.onmessage = handleOnlineMessage;
-    onlineSock.onerror = () => {
+    sock.onmessage = (e) => { if (sock === onlineSock) handleOnlineMessage(e); };
+    sock.onerror = () => {
+      if (sock !== onlineSock) return;
       setOnlineStatus('Could not connect. Make sure "node server.js" is running, then open the address it prints (http://localhost:8080).', true);
     };
-    onlineSock.onclose = () => {
+    sock.onclose = () => {
+      if (sock !== onlineSock) return; // stale socket (torn down on purpose)
+      onlineSock = null;
+      const wasQueueing = onlineQueueing;
+      const wasMatched = onlineConnected;
+      onlineQueueing = false;
       onlineConnected = false;
-      if (modeEl.value === 'online' && onlineRoom) {
-        setOnlineStatus('Connection lost. Use Leave Room, then try again.', true);
+      onlineColor = null;
+      pendingOnlineAction = null;
+      updateOnlineButtons();
+      if (modeEl.value === 'online' && (wasQueueing || wasMatched)) {
+        setOnlineStatus('Connection lost. Press Play Online to try again.', true);
         statusEl.textContent = 'Connection lost';
       }
     };
+  }
+
+  function playOnline() {
+    if (onlineQueueing || onlineConnected) return;
+    onlineQueueing = true;
+    setOnlineStatus('Searching for opponent...');
+    statusEl.textContent = 'Searching for opponent...';
+    updateOnlineButtons();
+    sendOnlineAction({ type: 'find-match' });
+  }
+
+  function cancelMatchmaking() {
+    if (!onlineQueueing) return;
+    onlineQueueing = false;
+    if (onlineSock && onlineSock.readyState === 1) {
+      onlineSock.send(JSON.stringify({ type: 'cancel-matchmaking' }));
+    } else if (pendingOnlineAction && pendingOnlineAction.type === 'find-match') {
+      pendingOnlineAction = null; // never reached the server; just drop it
+    }
+    setOnlineStatus('Matchmaking cancelled. Press Play Online to search again.');
+    statusEl.textContent = 'Press Play Online to find an opponent';
+    updateOnlineButtons();
   }
 
   function handleOnlineMessage(e) {
     let msg;
     try { msg = JSON.parse(e.data); } catch (err) { return; }
 
-    if (msg.type === 'created') {
-      onlineRoom = msg.code;
-      onlineColor = 'w';
+    if (msg.type === 'searching') {
+      onlineQueueing = true;
       updateOnlineButtons();
-      setOnlineStatus('Room ' + msg.code + ' created (you are White). Waiting for your opponent to join with this code…');
-      statusEl.textContent = 'Waiting for opponent to join room ' + msg.code + '…';
-    } else if (msg.type === 'start') {
-      onlineRoom = msg.code;
+      setOnlineStatus('Searching for opponent...');
+      statusEl.textContent = 'Searching for opponent...';
+    } else if (msg.type === 'match-found') {
+      onlineQueueing = false;
       onlineColor = msg.color;
       onlineConnected = true;
       updateOnlineButtons();
-      setOnlineStatus('Opponent connected — you play ' + (msg.color === 'w' ? 'White' : 'Black') + '. Good luck!');
+      setOnlineStatus('Opponent found — you play ' + (msg.color === 'w' ? 'White' : 'Black') + '. Good luck!');
       newGame(); // resets the board with our assigned color/orientation
+    } else if (msg.type === 'matchmaking-cancelled') {
+      onlineQueueing = false;
+      updateOnlineButtons();
+      setOnlineStatus('Matchmaking cancelled. Press Play Online to search again.');
+      if (modeEl.value === 'online' && !onlineConnected) {
+        statusEl.textContent = 'Press Play Online to find an opponent';
+      }
     } else if (msg.type === 'move') {
       if (!onlineConnected || !msg.move) return;
       const want = msg.move;
@@ -2901,25 +3080,341 @@ if (typeof document !== 'undefined') {
         m.to.r === want.to.r && m.to.c === want.to.c &&
         (m.promotion || null) === (want.promotion || null));
       if (!match) {
-        setOnlineStatus('Move sync error: received move does not match this position. Both players should restart the room.', true);
+        setOnlineStatus('Move sync error: received move does not match this position. Both players should press Play Online to start a new match.', true);
         return;
       }
       receivingRemote = true;
       try { executeMove(match); } finally { receivingRemote = false; }
     } else if (msg.type === 'error') {
       setOnlineStatus(msg.message || 'Server error.', true);
-    } else if (msg.type === 'peer-left') {
+    } else if (msg.type === 'opponent-left') {
       onlineConnected = false;
-      setOnlineStatus('Opponent left the room. Press Leave Room to play another mode.', true);
+      onlineColor = null;
+      onlineQueueing = false;
+      premove = null;
+      selectedWasPremove = false;
+      updateOnlineButtons();
+      setOnlineStatus('Your opponent disconnected. Press Play Online to find a new opponent.', true);
       statusEl.textContent = 'Opponent disconnected';
     }
   }
 
   function leaveOnline() {
+    // Tell the server first so the opponent is notified right away;
+    // closing the socket (in teardown) also notifies via server cleanup.
+    if (onlineSock && onlineSock.readyState === 1) {
+      try {
+        onlineSock.send(JSON.stringify({ type: onlineConnected ? 'leave' : 'cancel-matchmaking' }));
+      } catch (e) { /* teardown still closes below */ }
+    }
     teardownOnlineSocket();
     modeEl.value = 'ai';
     setOnlineStatus('Not connected.');
     newGame();
+  }
+
+  /* ---------- Post-game review (engine-scores every played move) ---------- */
+
+  const REVIEW_DEPTH = 3;
+
+  function cloneCapturedBy(cap) {
+    return { w: cap.w.map(p => ({ ...p })), b: cap.b.map(p => ({ ...p })) };
+  }
+
+  const REVIEW_LABELS = { best: 'Best', excellent: 'Excellent', good: 'Good', inaccuracy: 'Inaccuracy', mistake: 'Mistake', blunder: 'Blunder' };
+
+  function classifyLoss(loss) {
+    if (loss <= 10) return 'best';
+    if (loss <= 25) return 'excellent';
+    if (loss <= 50) return 'good';
+    if (loss <= 100) return 'inaccuracy';
+    if (loss <= 250) return 'mistake';
+    return 'blunder';
+  }
+
+  function clampCp(cp) { return Math.max(-1200, Math.min(1200, cp)); }
+  function moveAccuracy(loss) { return Math.max(0, 100 - Math.min(loss, 300) / 3); }
+
+  // Rebuild every position/captured-tray/last-move along the recorded game
+  // from the history chain (positions[i] is the position after i entries).
+  function buildReviewPositions() {
+    const n = history.length;
+    reviewPositions = [];
+    reviewLastMoves = [];
+    for (let i = 0; i <= n; i++) {
+      reviewPositions.push(cloneState(i < n ? history[i].prevState : state));
+      const lm = i < n ? history[i].prevLastMove : lastMove;
+      reviewLastMoves.push(lm ? { from: { ...lm.from }, to: { ...lm.to } } : null);
+    }
+    const removeOne = (arr, piece) => {
+      const idx = arr.findIndex(p => p.type === piece.type && p.color === piece.color);
+      if (idx >= 0) arr.splice(idx, 1);
+    };
+    let cap = cloneCapturedBy(capturedBy);
+    reviewCaptured = new Array(n + 1);
+    reviewCaptured[n] = cloneCapturedBy(cap);
+    for (let i = n - 1; i >= 0; i--) {
+      const e = history[i];
+      if (e.prevCapturedBy) {
+        cap = cloneCapturedBy(e.prevCapturedBy); // mod-edit entry restores its snapshot
+      } else {
+        if (e.capturedPiece) removeOne(cap[e.mover], e.capturedPiece);
+        if (e.explodedPiece) removeOne(cap[opponent(e.mover)], e.explodedPiece);
+      }
+      reviewCaptured[i] = cloneCapturedBy(cap);
+    }
+  }
+
+  // Score the move played at history[idx] against the engine's best move
+  // (depth REVIEW_DEPTH): centipawn loss from the mover's perspective.
+  function reviewPly(idx) {
+    const entry = history[idx];
+    const before = entry.prevState;
+    const afterPos = reviewPositions[idx + 1];
+    const played = generateLegalMoves(before, before.turn).find(m => {
+      const nx = cloneState(before);
+      applyMove(nx, cloneMove(m));
+      return boardToFEN(nx) === boardToFEN(afterPos);
+    });
+    if (!played) return null; // a mod jump, not a real move — nothing to score
+
+    resetSearchHeuristics();
+    searchNodes = 0;
+    const st = cloneState(before);
+    const root = searchRootMoves(st, REVIEW_DEPTH, orderMoves(st, generateLegalMoves(st, st.turn)));
+    const mover = before.turn;
+    const toMoverCp = (whiteCp) => mover === 'w' ? whiteCp : -whiteCp;
+    const bestCp = clampCp(toMoverCp(root.bestScore));
+    // Exact score of the played move (full window, like the root search).
+    const st2 = cloneState(before);
+    const playedInSt2 = generateLegalMoves(st2, st2.turn).find(m => sameMove(m, played));
+    let playedCp = bestCp;
+    let playedWhiteRaw = root.bestScore; // White-perspective score after the played move (for the eval bar)
+    if (playedInSt2) {
+      const undo = makeMove(st2, playedInSt2);
+      try {
+        playedWhiteRaw = search(st2, REVIEW_DEPTH - 1, -Infinity, Infinity, 1);
+        playedCp = clampCp(toMoverCp(playedWhiteRaw));
+      } finally { unmakeMove(st2, undo); }
+    }
+    const loss = Math.max(0, Math.round(bestCp - playedCp));
+    let bestSan = null;
+    if (root.bestMoves[0]) {
+      const bAfter = cloneState(before);
+      const bMove = cloneMove(root.bestMoves[0]);
+      applyMove(bAfter, bMove);
+      bestSan = toSAN(before, bMove, bAfter);
+    }
+    return {
+      idx, san: entry.san, mover, loss, label: classifyLoss(loss), bestSan,
+      evalWhite: playedWhiteRaw,
+      bestFrom: root.bestMoves[0] ? { ...root.bestMoves[0].from } : null,
+      bestTo: root.bestMoves[0] ? { ...root.bestMoves[0].to } : null
+    };
+  }
+
+  async function runReview() {
+    const token = ++reviewToken;
+    exitPreview(false);
+    buildReviewPositions();
+    const plyIdxs = history.map((e, i) => i).filter(i => history[i].san !== '✎ edited');
+    reviewEntries = [];
+    reviewListEl.innerHTML = '';
+    reviewSummaryEl.textContent = 'Reviewing every move with the engine (depth ' + REVIEW_DEPTH + ')…';
+    updateReviewEvalBar(0);
+    reviewEvalScoreEl.textContent = 'reviewing…';
+    reviewExplainEl.textContent = 'Scoring every move…';
+    reviewProgressEl.textContent = plyIdxs.length ? 'Scoring move 1 / ' + plyIdxs.length + '…' : '';
+    for (let k = 0; k < plyIdxs.length; k++) {
+      if (token !== reviewToken) return; // game restarted / review superseded
+      const r = reviewPly(plyIdxs[k]);
+      if (r) reviewEntries.push(r);
+      reviewProgressEl.textContent = 'Scoring move ' + (k + 1) + ' / ' + plyIdxs.length + '…';
+      await new Promise(res => setTimeout(res, 0)); // let the progress paint between searches
+    }
+    if (token !== reviewToken) return;
+    reviewProgressEl.textContent = '';
+    renderReviewResults();
+  }
+
+  // White's winning chances from a White-perspective centipawn score (mate scores clamp).
+  function reviewWinPercent(whiteCp) {
+    const cp = clampCp(whiteCp);
+    return 100 / (1 + Math.pow(10, -cp / 400));
+  }
+
+  function updateReviewEvalBar(whiteCp) {
+    const pct = reviewWinPercent(whiteCp);
+    reviewEvalWhiteEl.style.width = pct.toFixed(1) + '%';
+    reviewEvalWhiteLabelEl.textContent = 'White ' + Math.round(pct) + '%';
+    reviewEvalBlackLabelEl.textContent = 'Black ' + Math.round(100 - pct) + '%';
+    reviewEvalScoreEl.textContent = formatGuideScore(whiteCp, 'w');
+  }
+
+  function finalReviewEval() {
+    if (reviewEntries && reviewEntries.length) return reviewEntries[reviewEntries.length - 1].evalWhite;
+    return evaluate(state);
+  }
+
+  function updateReviewExplain(entry) {
+    reviewExplainEl.innerHTML = '';
+    const title = document.createElement('strong');
+    const body = document.createElement('p');
+    if (!entry) {
+      title.textContent = 'Final position';
+      body.textContent = resultEl.hidden ? 'The game is still in progress.' : resultEl.textContent;
+      reviewExplainEl.appendChild(title);
+      reviewExplainEl.appendChild(body);
+      return;
+    }
+    const pos = reviewPositions[entry.idx];
+    const noTxt = pos.fullmove + (entry.mover === 'w' ? '. ' : '… ');
+    title.textContent = noTxt + entry.san + ' — ' + REVIEW_LABELS[entry.label];
+    const bestTxt = entry.bestSan && entry.bestSan !== entry.san ? ' Best was ' + entry.bestSan + '.' : '';
+    const missed = entry.loss > 10 ? ' It gives up ' + entry.loss + 'cp vs the best move.' : '';
+    const lines = {
+      best: 'The engine’s first choice — nothing better exists.' + missed,
+      excellent: 'Nearly best — only a fraction below the top move.' + missed,
+      good: 'A solid move with a small concession.' + missed + bestTxt,
+      inaccuracy: 'A small slip that worsens the position a little.' + missed + bestTxt,
+      mistake: 'A clear mistake that gives up a lot of ground.' + missed + bestTxt,
+      blunder: 'A serious error that loses material or allows mate.' + missed + bestTxt
+    };
+    body.textContent = lines[entry.label] + ' Evaluation after: ' + formatGuideScore(entry.evalWhite, entry.mover) + ' for ' + (entry.mover === 'w' ? 'White' : 'Black') + '.';
+    reviewExplainEl.appendChild(title);
+    reviewExplainEl.appendChild(body);
+  }
+
+  function renderReviewResults() {
+    reviewListEl.innerHTML = '';
+    reviewSummaryEl.innerHTML = '';
+    if (!reviewEntries || !reviewEntries.length) {
+      reviewSummaryEl.textContent = 'No moves to review.';
+      updateReviewExplain(null);
+      return;
+    }
+    const by = { w: [], b: [] };
+    reviewEntries.forEach(e => by[e.mover].push(e));
+    const stats = document.createElement('div');
+    stats.className = 'review-stats';
+    for (const c of ['w', 'b']) {
+      const moves = by[c];
+      if (!moves.length) continue;
+      const acc = Math.round(moves.reduce((s, e) => s + moveAccuracy(e.loss), 0) / moves.length);
+      const count = (label) => moves.filter(e => e.label === label).length;
+      const bits = [];
+      if (count('best')) bits.push(count('best') + ' best');
+      if (count('excellent')) bits.push(count('excellent') + ' excellent');
+      if (count('blunder')) bits.push(count('blunder') + ' blunder' + (count('blunder') > 1 ? 's' : ''));
+      if (count('mistake')) bits.push(count('mistake') + ' mistake' + (count('mistake') > 1 ? 's' : ''));
+      if (count('inaccuracy')) bits.push(count('inaccuracy') + ' inaccurac' + (count('inaccuracy') > 1 ? 'ies' : 'y'));
+      const card = document.createElement('div');
+      card.className = 'review-stat';
+      const side = document.createElement('div');
+      side.className = 'rv-side';
+      side.textContent = c === 'w' ? 'White' : 'Black';
+      const accEl = document.createElement('div');
+      accEl.className = 'rv-acc';
+      accEl.textContent = acc + '%';
+      const countsEl = document.createElement('div');
+      countsEl.className = 'rv-counts';
+      countsEl.textContent = bits.length ? bits.join(' · ') : 'clean game';
+      card.appendChild(side);
+      card.appendChild(accEl);
+      card.appendChild(countsEl);
+      stats.appendChild(card);
+    }
+    reviewSummaryEl.appendChild(stats);
+    let worst = reviewEntries[0];
+    reviewEntries.forEach(e => { if (e.loss > worst.loss) worst = e; });
+    if (worst.loss > 25) {
+      const worstEl = document.createElement('p');
+      worstEl.className = 'review-worst';
+      worstEl.textContent = 'Worst move: ' + worst.san + ' (−' + worst.loss + 'cp' +
+        (worst.bestSan && worst.bestSan !== worst.san ? ', best was ' + worst.bestSan : '') + ')';
+      reviewSummaryEl.appendChild(worstEl);
+    }
+    reviewEntries.forEach((e, i) => {
+      e._pos = i;
+      const pos = reviewPositions[e.idx];
+      const li = document.createElement('li');
+      if (e.bestSan && e.bestSan !== e.san) li.title = 'Best: ' + e.bestSan;
+      const mvSpan = document.createElement('span');
+      mvSpan.className = 'rv-move';
+      mvSpan.textContent = pos.fullmove + (e.mover === 'w' ? '. ' : '… ') + e.san;
+      const badge = document.createElement('span');
+      badge.className = 'rv-badge rv-' + e.label;
+      badge.textContent = REVIEW_LABELS[e.label] + (e.loss > 10 ? ' −' + e.loss : '');
+      li.appendChild(mvSpan);
+      li.appendChild(badge);
+      e._li = li;
+      li.addEventListener('click', () => enterPreview(e));
+      reviewListEl.appendChild(li);
+    });
+    reviewCursor = -1;
+    updateReviewEvalBar(finalReviewEval());
+    updateReviewExplain(null);
+  }
+
+  function reviewGoTo(idx) {
+    if (!reviewEntries || !reviewEntries.length) return;
+    if (idx < 0) idx = 0;
+    if (idx > reviewEntries.length - 1) idx = reviewEntries.length - 1;
+    enterPreview(reviewEntries[idx]);
+  }
+
+  function enterPreview(entry) {
+    if (!reviewEntries) return;
+    if (!reviewing) {
+      reviewLive = { state, lastMove, capturedBy, selected, selectedMoves, gameOver };
+    }
+    reviewing = true;
+    const posIdx = entry.idx + 1;
+    state = cloneState(reviewPositions[posIdx]);
+    capturedBy = cloneCapturedBy(reviewCaptured[posIdx]);
+    const lm = reviewLastMoves[posIdx];
+    lastMove = lm ? { from: { ...lm.from }, to: { ...lm.to } } : null;
+    selected = null;
+    selectedMoves = [];
+    selectedWasPremove = false;
+    gameOver = gameStatus(state).over;
+    [...reviewListEl.children].forEach(li => li.classList.remove('review-active'));
+    if (entry._li) entry._li.classList.add('review-active');
+    reviewCloseBtn.hidden = false;
+    checkmateOverlay.hidden = true; // don't cover the previewed position; exitPreview's updateStatus restores it
+    reviewCursor = entry._pos !== undefined ? entry._pos : reviewEntries.indexOf(entry);
+    reviewHighlight = entry.bestFrom && entry.bestTo
+      ? { from: entry.bestFrom, to: entry.bestTo, san: entry.bestSan }
+      : null;
+    render();
+    updateReviewEvalBar(entry.evalWhite);
+    updateReviewExplain(entry);
+    const stNow = gameStatus(state);
+    statusEl.textContent = 'Reviewing: ' + entry.san + ' (' + (entry.mover === 'w' ? 'White' : 'Black') + ', ' + REVIEW_LABELS[entry.label] + (entry.loss > 10 ? ', −' + entry.loss + 'cp' : '') + ')';
+    statusEl.classList.remove('check', 'over', 'checkmate', 'draw');
+    if (stNow.inCheck && !stNow.over) statusEl.classList.add('check');
+  }
+
+  function exitPreview(restoreStatus = true) {
+    if (!reviewing || !reviewLive) return;
+    state = reviewLive.state;
+    lastMove = reviewLive.lastMove;
+    capturedBy = reviewLive.capturedBy;
+    selected = reviewLive.selected;
+    selectedMoves = reviewLive.selectedMoves;
+    gameOver = reviewLive.gameOver;
+    reviewing = false;
+    reviewLive = null;
+    reviewCloseBtn.hidden = true;
+    reviewCursor = -1;
+    reviewHighlight = null;
+    [...reviewListEl.children].forEach(li => li.classList.remove('review-active'));
+    render();
+    if (restoreStatus) updateStatus(null);
+    if (reviewEntries && reviewEntries.length) {
+      updateReviewEvalBar(finalReviewEval());
+      updateReviewExplain(null);
+    }
   }
 
   function maybeAiMove() {
@@ -2939,18 +3434,115 @@ if (typeof document !== 'undefined') {
     }, delay);
   }
 
+  /* ---------- Premoves (queued move set during the opponent's turn) ---------- */
+
+  function localHumanColor() {
+    return modeEl.value === 'online' ? onlineColor : humanColor();
+  }
+
+  function premoveEligible() {
+    if (!premovesOn || gameOver || pendingPromo || moveAnimating || modMode || isBotVsBot()) return false;
+    if (modeEl.value === 'online') return !!(onlineConnected && onlineColor);
+    return isAiMode();
+  }
+
+  // True while the local player is waiting for the opponent (their move is next).
+  function premoveActiveTurn() {
+    if (!premoveEligible()) return false;
+    const mine = localHumanColor();
+    return !!mine && state.turn !== mine;
+  }
+
+  // Own-turn pieces use legal moves; premove destinations use pseudo moves
+  // (the position will change before the premove is validated and played).
+  function selectionMovesFor(color) {
+    return color === state.turn ? generateLegalMoves(state, state.turn) : generatePseudoMoves(state, color);
+  }
+
+  function setPremove(fromSq, move) {
+    premove = {
+      from: { r: fromSq.r, c: fromSq.c },
+      to: { r: move.to.r, c: move.to.c },
+      promotion: move.promotion ? 'q' : null, // premoved promotions always queen
+      color: move.piece ? move.piece.color : opponent(state.turn)
+    };
+    selected = null;
+    selectedMoves = [];
+    selectedWasPremove = false;
+    render();
+    statusEl.textContent = 'Premove set: ' + squareName(fromSq.r, fromSq.c) + ' → ' + squareName(move.to.r, move.to.c) + ' (queued for your turn)';
+  }
+
+  // Runs at the end of executeMove: if the move just played handed the turn
+  // to the premoving player, play the queued move if it is still legal.
+  function tryExecutePremove() {
+    if (!premove) return;
+    if (gameOver) { premove = null; return; }
+    if (state.turn !== premove.color) return;
+    const want = premove;
+    premove = null;
+    const match = generateLegalMoves(state, state.turn).find(m =>
+      m.from.r === want.from.r && m.from.c === want.from.c &&
+      m.to.r === want.to.r && m.to.c === want.to.c &&
+      (m.promotion || null) === (want.promotion || null));
+    if (match) {
+      // The opponent's move that handed us the turn may still be executing
+      // with receivingRemote set; the premove is our own move, so broadcast it.
+      const wasRemote = receivingRemote;
+      receivingRemote = false;
+      try { executeMove(match); } finally { receivingRemote = wasRemote; }
+    } else {
+      statusEl.textContent = 'Premove ' + squareName(want.from.r, want.from.c) + ' → ' + squareName(want.to.r, want.to.c) + ' is not possible now — discarded';
+    }
+  }
+
   function onSquareClick(r, c) {
     if (modMode) { applyModTool(r, c); return; }
+    if (reviewing) return; // previewing a past position — board input is locked
     if (r < 0 || c < 0 || r >= state.board.length || c >= state.board[0].length) return;
-    if (modeEl.value === 'online' && (!onlineConnected || !onlineColor || state.turn !== onlineColor)) return;
+    if (modeEl.value === 'online' && (!onlineConnected || !onlineColor)) return;
     if (gameOver || pendingPromo || moveAnimating) return;
     if (isBotVsBot()) return; // spectator mode: the bots play themselves
-    if (isAiMode() && state.turn !== humanColor()) return;
+    const premoving = premoveActiveTurn();
+    if (modeEl.value === 'online' && !premoving && state.turn !== onlineColor) return;
+    if (isAiMode() && !premoving && state.turn !== humanColor()) return;
 
-    // Clicking a highlighted destination executes the move
+    // Clicking the premoved piece again cancels the premove
+    if (premoving && premove && premove.from.r === r && premove.from.c === c) {
+      premove = null;
+      selected = null;
+      selectedMoves = [];
+      selectedWasPremove = false;
+      statusEl.textContent = 'Premove cancelled';
+      render();
+      return;
+    }
+
+    // Clicking a highlighted destination executes the move (or queues a premove)
     if (selected) {
       const candidates = selectedMoves.filter(m => m.to.r === r && m.to.c === c);
       if (candidates.length > 0) {
+        if (premoving) {
+          setPremove(selected, candidates[0]);
+          return;
+        }
+        if (selectedWasPremove) {
+          // Selection was made on the opponent's turn but the turn has now
+          // flipped (opponent just moved): revalidate against legal moves.
+          const legal = generateLegalMoves(state, state.turn).find(m =>
+            m.from.r === selected.r && m.from.c === selected.c &&
+            m.to.r === r && m.to.c === c &&
+            (m.promotion || null) === (candidates[0].promotion || null));
+          selected = null;
+          selectedMoves = [];
+          selectedWasPremove = false;
+          if (legal) executeMove(legal);
+          else {
+            statusEl.textContent = 'Premove is not possible now — discarded';
+            render();
+          }
+          return;
+        }
         if (candidates[0].promotion) {
           pendingPromo = { from: { ...selected }, to: { r, c }, color: state.turn };
           showPromoChoices(state.turn);
@@ -2962,15 +3554,18 @@ if (typeof document !== 'undefined') {
     }
 
     const piece = state.board[r][c];
-    const canSelect = piece && piece.color === state.turn &&
-      (!isAiMode() || piece.color === humanColor());
+    const selectColor = premoving ? opponent(state.turn) : state.turn;
+    const canSelect = piece && piece.color === selectColor &&
+      (!isAiMode() || premoving || piece.color === humanColor());
 
     if (selected && selected.r === r && selected.c === c) {
       selected = null;
       selectedMoves = [];
+      selectedWasPremove = false;
     } else if (canSelect) {
       selected = { r, c };
-      selectedMoves = generateLegalMoves(state, state.turn)
+      selectedWasPremove = premoving;
+      selectedMoves = selectionMovesFor(selectColor)
         .filter(m => m.from.r === r && m.from.c === c);
       if (selectedMoves.length === 0) { selected = null; }
       if (piece.type === 'j') {
@@ -3022,13 +3617,16 @@ if (typeof document !== 'undefined') {
   }
 
   function canDragFrom(r, c) {
-    if (modMode || gameOver || pendingPromo || moveAnimating) return false;
+    if (modMode || reviewing || gameOver || pendingPromo || moveAnimating) return false;
     if (r < 0 || c < 0 || r >= state.board.length || c >= state.board[0].length) return false;
-    if (modeEl.value === 'online' && (!onlineConnected || !onlineColor || state.turn !== onlineColor)) return false;
+    const premoving = premoveActiveTurn();
+    if (modeEl.value === 'online' && (!onlineConnected || !onlineColor)) return false;
     if (isBotVsBot()) return false; // spectator mode
-    if (isAiMode() && state.turn !== humanColor()) return false;
+    if (modeEl.value === 'online' && !premoving && state.turn !== onlineColor) return false;
+    if (isAiMode() && !premoving && state.turn !== humanColor()) return false;
     const p = state.board[r][c];
-    return !!(p && p.color === state.turn);
+    const dragColor = premoving ? opponent(state.turn) : state.turn;
+    return !!(p && p.color === dragColor);
   }
 
   function onBoardPointerDown(e) {
@@ -3051,7 +3649,9 @@ if (typeof document !== 'undefined') {
     ds.active = true;
     const piece = state.board[ds.fromR][ds.fromC];
     selected = { r: ds.fromR, c: ds.fromC };
-    ds.moves = selectedMoves = generateLegalMoves(state, state.turn)
+    ds.premove = premoveActiveTurn();
+    ds.color = piece ? piece.color : state.turn;
+    ds.moves = selectedMoves = selectionMovesFor(ds.color)
       .filter(m => m.from.r === ds.fromR && m.from.c === ds.fromC);
     if (!selectedMoves.length) selected = null;
     if (piece && piece.type === 'j') {
@@ -3124,6 +3724,10 @@ if (typeof document !== 'undefined') {
     if (!hit || (hit.r === ds.fromR && hit.c === ds.fromC)) return; // dropped back home / off board: stay selected
     const candidates = ds.moves.filter(m => m.to.r === hit.r && m.to.c === hit.c);
     if (!candidates.length) return; // illegal square: piece stays selected, dots remain
+    if (ds.premove && state.turn !== ds.color) {
+      setPremove({ r: ds.fromR, c: ds.fromC }, candidates[0]);
+      return;
+    }
     if (candidates[0].promotion) {
       suppressSlideAnim = true; // consumed by the executeMove after the modal choice
       pendingPromo = { from: { r: ds.fromR, c: ds.fromC }, to: { r: hit.r, c: hit.c }, color: state.turn };
@@ -3171,6 +3775,7 @@ if (typeof document !== 'undefined') {
 
   function buildModPalette() {
     const names = { k: 'king', q: 'queen', r: 'rook', b: 'bishop', n: 'knight', p: 'pawn' };
+    const labelNames = { k: 'King', j: 'Jester', c: 'Cheese', m: 'Miner', t: 'Cat', s: 'Soldier', q: 'Queen', r: 'Rook', b: 'Bishop', n: 'Knight', p: 'Pawn' };
     modPaletteEl.innerHTML = '';
     for (const color of ['w', 'b']) {
       for (const type of ['k', 'j', 'c', 'm', 't', 's', 'q', 'r', 'b', 'n', 'p']) {
@@ -3178,6 +3783,10 @@ if (typeof document !== 'undefined') {
         btn.type = 'button';
         btn.className = 'mod-tool ' + color;
         btn.innerHTML = pieceIconHTML(type, color);
+        const lbl = document.createElement('span');
+        lbl.className = 'mod-tool-label';
+        lbl.textContent = labelNames[type];
+        btn.appendChild(lbl);
         btn.title = type === 'j'
           ? (color === 'w' ? 'White' : 'Black') + ' Jester — traces the opponent\'s last move and moves like that piece'
           : type === 'c'
@@ -3203,6 +3812,10 @@ if (typeof document !== 'undefined') {
     eraser.type = 'button';
     eraser.className = 'mod-tool';
     eraser.textContent = '⌫';
+    const eraseLbl = document.createElement('span');
+    eraseLbl.className = 'mod-tool-label';
+    eraseLbl.textContent = 'Erase';
+    eraser.appendChild(eraseLbl);
     eraser.title = 'Eraser — click a square to delete its piece';
     eraser.dataset.kind = 'erase';
     eraser.addEventListener('click', () => {
@@ -3454,12 +4067,21 @@ if (typeof document !== 'undefined') {
   }
 
   function toggleModMode() {
+    if (reviewing) return; // finish the review preview first
     if (modMode) continueFromMod();
     else enterModMode();
   }
 
   function newGame() {
     aiToken++;
+    reviewToken++;
+    reviewing = false;
+    reviewLive = null;
+    reviewEntries = null;
+    reviewCursor = -1;
+    reviewHighlight = null;
+    reviewPanelEl.hidden = true;
+    reviewCloseBtn.hidden = true;
     if (modeEl.value !== 'online' && onlineSock) teardownOnlineSocket();
     cancelMoveAnimation();
     abortDrag();
@@ -3471,6 +4093,8 @@ if (typeof document !== 'undefined') {
     capturedBy = { w: [], b: [] };
     selected = null;
     selectedMoves = [];
+    selectedWasPremove = false;
+    premove = null;
     lastMove = null;
     pendingPromo = null;
     promoModal.hidden = true;
@@ -3488,6 +4112,7 @@ if (typeof document !== 'undefined') {
     onlinePanelEl.hidden = modeEl.value !== 'online';
     // Local-only actions would desync an online game, so lock them while online.
     newGameBtn.disabled = undoBtn.disabled = modToggleEl.disabled = cheeseGuideBtn.disabled = (modeEl.value === 'online');
+    settingCheeseGuideEl.disabled = (modeEl.value === 'online'); // no engine help vs a human opponent
     if (watchingBots) undoBtn.disabled = true; // spectators cannot take moves back
     render();
     updateStatus(null);
@@ -3504,6 +4129,15 @@ if (typeof document !== 'undefined') {
     promoModal.hidden = true;
     selected = null;
     selectedMoves = [];
+    selectedWasPremove = false;
+    premove = null;
+    reviewToken++;
+    reviewing = false;
+    reviewLive = null;
+    reviewEntries = null;
+    reviewCursor = -1;
+    reviewHighlight = null;
+    reviewPanelEl.hidden = true;
 
     const steps = isAiMode() ? Math.min(2, history.length) : 1;
     for (let i = 0; i < steps; i++) {
@@ -3559,17 +4193,80 @@ if (typeof document !== 'undefined') {
 
   document.getElementById('new-game').addEventListener('click', newGame);
   modToggleEl.addEventListener('click', toggleModMode);
-  cheeseGuideBtn.addEventListener('click', () => {
-    cheeseGuideOn = !cheeseGuideOn;
-    try { localStorage.setItem('cheesy-cheese-guide', cheeseGuideOn ? '1' : '0'); } catch (e) { /* ignore */ }
-    updateCheeseGuideButton();
-    if (cheeseGuideOn) refreshCheeseGuide();
-    else { cheeseGuideToken++; clearCheeseGuideArrow(); restoreStatusText(); }
-  });
-  boardThemeBtn.addEventListener('click', () => {
-    boardThemeIdx = (boardThemeIdx + 1) % BOARD_THEMES.length;
+  cheeseGuideBtn.addEventListener('click', () => setCheeseGuide(!cheeseGuideOn));
+  function resetSettings() {
+    soundEl.checked = true;
+    saveSetting('cheesy-sound', '1');
+    colorMode = 'dark';
+    applyColorMode();
+    boardThemeIdx = 0;
     applyBoardTheme();
+    pieceSize = 'normal';
+    applyPieceSize();
+    showCoordinates = true;
+    applyCoordinates();
+    moveAnimationsOn = true;
+    applyMoveAnimations();
+    premovesOn = true;
+    applyPremoves();
+    setCheeseGuide(false);
+    settingsMsgEl.textContent = 'Settings reset to defaults.';
+  }
+  // Settings open as a popup over the page (the .modal overlay); close via
+  // the ✕ / Done buttons, clicking the backdrop, or pressing Escape.
+  function openSettings() {
+    settingsPanelEl.hidden = false;
+    settingsToggleEl.setAttribute('aria-expanded', 'true');
+    settingsCloseBtn.focus();
+  }
+  function closeSettings() {
+    if (settingsPanelEl.hidden) return;
+    settingsPanelEl.hidden = true;
+    settingsToggleEl.setAttribute('aria-expanded', 'false');
+    settingsToggleEl.focus();
+  }
+  settingsToggleEl.addEventListener('click', openSettings);
+  settingsCloseBtn.addEventListener('click', closeSettings);
+  settingsDoneBtn.addEventListener('click', closeSettings);
+  settingsPanelEl.addEventListener('click', (e) => {
+    if (e.target === settingsPanelEl) closeSettings(); // clicked outside the card
   });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !settingsPanelEl.hidden) closeSettings();
+  });
+  soundEl.addEventListener('change', () => {
+    saveSetting('cheesy-sound', soundEl.checked ? '1' : '0');
+  });
+  settingCheeseGuideEl.addEventListener('change', () => setCheeseGuide(settingCheeseGuideEl.checked));
+  settingCoordinatesEl.addEventListener('change', () => {
+    showCoordinates = settingCoordinatesEl.checked;
+    applyCoordinates();
+  });
+  settingAnimationsEl.addEventListener('change', () => {
+    moveAnimationsOn = settingAnimationsEl.checked;
+    applyMoveAnimations();
+  });
+  settingPremoveEl.addEventListener('change', () => {
+    premovesOn = settingPremoveEl.checked;
+    applyPremoves();
+    if (!premovesOn && premove) { // turning premoves off drops any queued premove
+      premove = null;
+      render();
+    }
+  });
+  settingBackgroundEl.addEventListener('change', () => {
+    colorMode = settingBackgroundEl.value === 'light' ? 'light' : 'dark';
+    applyColorMode();
+  });
+  settingBoardThemeEl.addEventListener('change', () => {
+    const idx = BOARD_THEMES.findIndex(t => t.id === settingBoardThemeEl.value);
+    if (idx >= 0) { boardThemeIdx = idx; applyBoardTheme(); }
+  });
+  settingPieceSizeEl.addEventListener('change', () => {
+    pieceSize = settingPieceSizeEl.value;
+    applyPieceSize();
+  });
+  settingsResetBtn.addEventListener('click', resetSettings);
   botPauseBtn.addEventListener('click', () => {
     botPaused = !botPaused;
     updateBotPauseButton();
@@ -3606,23 +4303,42 @@ if (typeof document !== 'undefined') {
     updateModMsg();
   });
   document.getElementById('checkmate-new-game').addEventListener('click', () => {
-    if (modeEl.value === 'online') return; // resetting here would desync the room
+    if (modeEl.value === 'online') return; // resetting here would desync the match
     newGame();
   });
-  onlineCreateBtn.addEventListener('click', () => {
-    setOnlineStatus('Connecting…');
-    sendOnlineAction({ type: 'create' });
-  });
-  onlineJoinBtn.addEventListener('click', () => {
-    const code = onlineCodeEl.value.toUpperCase().trim();
-    if (!/^[A-Z0-9]{4}$/.test(code)) {
-      setOnlineStatus('Enter the 4-character room code first.', true);
+  onlinePlayBtn.addEventListener('click', playOnline);
+  onlineCancelBtn.addEventListener('click', cancelMatchmaking);
+  onlineLeaveBtn.addEventListener('click', leaveOnline);
+  reviewToggleBtn.addEventListener('click', () => {
+    if (!reviewPanelEl.hidden) {
+      reviewPanelEl.hidden = true;
+      exitPreview();
       return;
     }
-    setOnlineStatus('Connecting…');
-    sendOnlineAction({ type: 'join', code });
+    reviewPanelEl.hidden = false;
+    if (!reviewEntries) runReview();
   });
-  onlineLeaveBtn.addEventListener('click', leaveOnline);
+  reviewCloseBtn.addEventListener('click', () => exitPreview());
+  reviewFirstBtn.addEventListener('click', () => reviewGoTo(0));
+  reviewLastBtn.addEventListener('click', () => reviewGoTo(reviewEntries ? reviewEntries.length - 1 : -1));
+  reviewPrevBtn.addEventListener('click', () => {
+    if (!reviewEntries || !reviewEntries.length) return;
+    reviewGoTo(reviewCursor < 0 ? reviewEntries.length - 1 : reviewCursor - 1);
+  });
+  reviewNextBtn.addEventListener('click', () => {
+    if (!reviewEntries || !reviewEntries.length || reviewCursor < 0) return;
+    if (reviewCursor + 1 >= reviewEntries.length) exitPreview();
+    else reviewGoTo(reviewCursor + 1);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (reviewPanelEl.hidden || !reviewEntries || !reviewEntries.length) return;
+    const tag = e.target && e.target.tagName;
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+    if (e.key === 'ArrowRight') { e.preventDefault(); reviewNextBtn.click(); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); reviewPrevBtn.click(); }
+    else if (e.key === 'Home') { e.preventDefault(); reviewGoTo(0); }
+    else if (e.key === 'End') { e.preventDefault(); exitPreview(); }
+  });
   checkmateOverlay.addEventListener('click', (e) => {
     // Clicking outside the card dismisses it so the final position can be inspected.
     if (e.target === checkmateOverlay) checkmateOverlay.hidden = true;
@@ -3635,6 +4351,10 @@ if (typeof document !== 'undefined') {
   modeEl.addEventListener('change', () => {
     if (modeEl.value !== 'online') teardownOnlineSocket();
     newGame();
+    if (modeEl.value === 'online' && !onlineQueueing && !onlineConnected) {
+      setOnlineStatus('Not connected. Press Play Online to find an opponent.');
+      statusEl.textContent = 'Press Play Online to find an opponent';
+    }
   });
   playerColorEl.addEventListener('change', newGame);
   // Changing difficulty applies to the computer's next move, no restart needed.

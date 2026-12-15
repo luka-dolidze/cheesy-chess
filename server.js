@@ -4,9 +4,10 @@
  *
  *   node server.js          (PORT=8080 by default)
  *
- * Serves the game files over HTTP and relays moves between two players
- * in a room over WebSocket. Share the room code with your opponent:
- * Player 1 (host) is White, Player 2 (guest) is Black.
+ * Serves the game files over HTTP and runs automatic matchmaking over
+ * WebSocket: press "Play Online" and two waiting players are paired
+ * (White/Black assigned randomly) and moves are relayed within their
+ * match. Any number of matches can run at the same time.
  */
 const http = require('http');
 const fs = require('fs');
@@ -129,60 +130,96 @@ function sendJson(socket, obj) {
   }
 }
 
-/* Rooms: code -> { host: socket|null, guest: socket|null } */
-const rooms = new Map();
-const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+/* ---------------- Matchmaking ----------------
+   Waiting players sit in a FIFO queue. As soon as two live players are
+   queued they are paired into a match with randomly assigned colors and
+   each is sent { type: 'match-found', color }. Matches are keyed
+   internally by a numeric id that is never sent to clients, and any
+   number of matches can run at the same time.
+   Each client is in exactly one state: 'idle' | 'queue' | 'matched'. */
+const matchQueue = [];     // clients with state 'queue', oldest first
+const matches = new Map(); // matchId -> { white: client, black: client }
+let nextMatchId = 1;
 
-function newRoomCode() {
-  for (;;) {
-    let code = '';
-    for (let i = 0; i < 4; i++) code += CODE_ALPHABET[Math.floor(Math.random() * CODE_ALPHABET.length)];
-    if (!rooms.has(code)) return code;
+function removeFromQueue(client) {
+  const i = matchQueue.indexOf(client);
+  if (i >= 0) matchQueue.splice(i, 1);
+}
+
+function isLive(client) {
+  return !!(client && client.socket && !client.socket.destroyed && client.socket.writable);
+}
+
+function tryMatchmaking() {
+  while (matchQueue.length >= 2) {
+    const a = matchQueue[0], b = matchQueue[1];
+    if (!isLive(a)) { matchQueue.shift(); a.state = 'idle'; continue; }
+    if (!isLive(b)) { matchQueue.splice(1, 1); b.state = 'idle'; continue; }
+    matchQueue.splice(0, 2);
+    const white = Math.random() < 0.5 ? a : b;
+    const black = white === a ? b : a;
+    const match = { id: nextMatchId++, white, black };
+    matches.set(match.id, match);
+    white.match = match; white.color = 'w'; white.state = 'matched';
+    black.match = match; black.color = 'b'; black.state = 'matched';
+    sendJson(white.socket, { type: 'match-found', color: 'w' });
+    sendJson(black.socket, { type: 'match-found', color: 'b' });
   }
+}
+
+/* Ends client's match (if any) and notifies the opponent. Both players
+   return to 'idle', so either can queue again right away. */
+function dissolveMatch(client) {
+  const match = client.match;
+  if (!match) return;
+  matches.delete(match.id);
+  const peer = match.white === client ? match.black : match.white;
+  for (const c of [match.white, match.black]) {
+    c.match = null; c.color = null; c.state = 'idle';
+  }
+  if (peer && isLive(peer)) sendJson(peer.socket, { type: 'opponent-left' });
 }
 
 function handleMessage(client, text) {
   let msg;
   try { msg = JSON.parse(text); } catch (e) { return; }
 
-  if (msg.type === 'create') {
-    const code = newRoomCode();
-    rooms.set(code, { host: client.socket, guest: null });
-    client.room = code;
-    client.color = 'w';
-    sendJson(client.socket, { type: 'created', code, color: 'w' });
-  } else if (msg.type === 'join') {
-    const code = String(msg.code || '').toUpperCase().trim();
-    const room = rooms.get(code);
-    if (!room) {
-      sendJson(client.socket, { type: 'error', message: 'Room "' + code + '" not found. Check the code and try again.' });
-      return;
+  if (msg.type === 'find-match' || msg.type === 'queue') {
+    if (client.state === 'matched') return; // already in a game
+    if (client.state !== 'queue') {
+      client.state = 'queue';
+      matchQueue.push(client);
     }
-    if (room.guest) {
-      sendJson(client.socket, { type: 'error', message: 'Room "' + code + '" is already full.' });
-      return;
-    }
-    room.guest = client.socket;
-    client.room = code;
-    client.color = 'b';
-    sendJson(client.socket, { type: 'start', code, color: 'b' });
-    sendJson(room.host, { type: 'start', code, color: 'w' });
+    sendJson(client.socket, { type: 'searching' });
+    tryMatchmaking();
+  } else if (msg.type === 'cancel-matchmaking') {
+    if (client.state !== 'queue') return;
+    removeFromQueue(client);
+    client.state = 'idle';
+    sendJson(client.socket, { type: 'matchmaking-cancelled' });
+  } else if (msg.type === 'leave') {
+    // Leaving voluntarily (match or queue): the opponent, if any, is told.
+    removeFromQueue(client);
+    const wasMatched = client.state === 'matched';
+    client.state = 'idle';
+    if (wasMatched) dissolveMatch(client);
   } else if (msg.type === 'move') {
-    const room = client.room && rooms.get(client.room);
-    if (!room) return;
-    const peer = client.color === 'w' ? room.guest : room.host;
-    if (peer) sendJson(peer, { type: 'move', move: msg.move });
+    const match = client.match;
+    if (!match || client.state !== 'matched') return;
+    const peer = match.white === client ? match.black : match.white;
+    if (peer && isLive(peer)) sendJson(peer.socket, { type: 'move', move: msg.move });
   }
+  // Unknown types are ignored.
 }
 
 function cleanup(client) {
-  if (!client.room) return;
-  const room = rooms.get(client.room);
-  if (!room) return;
-  const peer = client.color === 'w' ? room.guest : room.host;
-  if (peer && !peer.destroyed) sendJson(peer, { type: 'peer-left' });
-  rooms.delete(client.room);
-  client.room = null;
+  if (client.cleaned) return;
+  client.cleaned = true;
+  removeFromQueue(client);
+  if (client.state === 'matched') dissolveMatch(client);
+  client.state = 'idle';
+  client.match = null;
+  client.color = null;
 }
 
 server.on('upgrade', (req, socket) => {
@@ -195,7 +232,7 @@ server.on('upgrade', (req, socket) => {
     'Sec-WebSocket-Accept: ' + acceptKey(key) + '\r\n\r\n'
   );
 
-  const client = { socket, room: null, color: null };
+  const client = { socket, state: 'idle', color: null, match: null, cleaned: false };
   let buffer = Buffer.alloc(0);
   let fragments = [];
 
@@ -256,9 +293,9 @@ server.listen(PORT, () => {
   for (const ifaces of Object.values(os.networkInterfaces())) {
     for (const iface of ifaces || []) {
       if (iface.family === 'IPv4' && !iface.internal) {
-        console.log('  Network: http://' + iface.address + ':' + PORT + '  (share this link + your room code)');
+        console.log('  Network: http://' + iface.address + ':' + PORT);
       }
     }
   }
-  console.log('Share the page link, then in the game choose Online Multiplayer -> Create Room and give your friend the 4-letter code.');
+  console.log('Share the page link, then in the game choose Online Multiplayer -> Play Online to be matched automatically.');
 });
